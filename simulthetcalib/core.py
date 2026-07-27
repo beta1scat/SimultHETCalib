@@ -1,24 +1,4 @@
-"""
-Core solver for the simultaneous hand-eye and tool calibration framework.
-
-This module implements the joint optimization model:
-
-    C = A * X - Y * B
-
-where:
-    A = T_BF  (robot end-effector pose, from robot controller)
-    B = T_CO  (object pose in camera frame, from vision system)
-    X = E_T   (error correction for tool coordinate system)
-    Y = E_C   (error correction for hand-eye transformation)
-    C = Error (the grasp alignment error)
-
-The system is solved via constrained nonlinear least squares with rotation
-matrix column-norm constraints to ensure valid SE(3) results.
-
-Reference:
-    Section 2 of the paper: "Simultaneous calibration method for hand-eye and TCS"
-    Equations (1)-(9)
-"""
+"""Simultaneous hand-eye and tool calibration with SE(3) refinement."""
 
 from dataclasses import dataclass
 from typing import List, Optional
@@ -26,22 +6,12 @@ from typing import List, Optional
 import numpy as np
 import numpy.linalg as la
 import scipy.optimize
-from scipy.spatial.transform import Rotation
+from scipy.linalg import expm
 
 
 @dataclass
 class CalibrationResult:
-    """Result of the simultaneous calibration.
-
-    Attributes:
-        T_BC: Calibrated hand-eye transformation (4x4 SE(3) matrix).
-              Maps from camera coordinate system to robot base coordinate system.
-        T_FT: Calibrated tool coordinate system (4x4 SE(3) matrix).
-              Maps from tool frame to flange frame.
-        residual: Final optimization residual norm.
-        success:  Whether the optimization converged.
-        message:  Optimization status message.
-    """
+    """Result of simultaneous hand-eye and tool calibration."""
 
     T_BC: np.ndarray
     T_FT: np.ndarray
@@ -59,234 +29,206 @@ def simultaneous_calibration(
     xtol: float = 1e-15,
     gtol: float = 1e-15,
 ) -> CalibrationResult:
-    """Perform simultaneous hand-eye and tool coordinate system calibration.
+    """Estimate ``T_FT`` and ``T_BC`` from ``T_BF @ T_FT = T_BC @ T_CO``.
 
-    This is the main function implementing the proposed method from the paper.
-    It solves the joint optimization model C = AX - YB using constrained
-    nonlinear least squares.
-
-    The kinematic chain constraint is:
-        T_BF @ T_FT = T_BC @ T_CO   (Equation 1)
-
-    The error model is:
-        Error = T_BF @ E_T - E_C @ T_CO   (Equation 6)
-
-    where E_T and E_C are the corrections to be solved.
-
-    The system is linearized into:
-        E_{12x1} = M_{12xN} @ Z_{Nx1}   (Equation 8)
-
-    and solved with constrained least squares ensuring rotation column norms = 1.
+    The original 24-parameter matrix correction is retained only as an
+    algebraic initialization. Its two rotation blocks are projected onto
+    SO(3), after which 12 tangent-space parameters minimize the unweighted
+    chordal loop-closure objective on SE(3). Every transform evaluated during
+    the final refinement is therefore a valid rigid transformation.
 
     Args:
-        T_BF_list: List of N end-effector poses in base frame (4x4 each).
-                   Obtained from the robot controller.
-        T_CO_list: List of N object poses in camera frame (4x4 each).
-                   Obtained from the vision system (e.g., 3D surface matching).
-        T_BC_init: Initial guess for hand-eye transformation (default: identity).
-        T_FT_init: Initial guess for tool transformation (default: identity).
-        ftol:      Function tolerance for optimization.
-        xtol:      Variable tolerance for optimization.
-        gtol:      Gradient tolerance for optimization.
+        T_BF_list: Robot flange poses in the base frame.
+        T_CO_list: Object poses in the camera frame.
+        T_BC_init: Initial camera-to-base transform. Defaults to identity.
+        T_FT_init: Initial flange-to-tool transform. Defaults to identity.
+        ftol: Function tolerance for both least-squares stages.
+        xtol: Variable tolerance for both least-squares stages.
+        gtol: Gradient tolerance for both least-squares stages.
 
     Returns:
-        CalibrationResult with calibrated T_BC and T_FT.
+        Calibrated transforms and the status of the two-stage optimization.
 
     Raises:
-        ValueError: If T_BF_list and T_CO_list have different lengths or < 2 poses.
-
-    Example:
-        >>> from simulthetcalib import simultaneous_calibration, generate_synthetic_data, euler_to_SE3
-        >>> T_FT_gt = euler_to_SE3(0, 0, 0, 10, 10, 10)
-        >>> T_BC_gt = euler_to_SE3(180, 0, 0, 500, 500, 500)
-        >>> data = generate_synthetic_data(T_FT_gt, T_BC_gt, num_poses=10)
-        >>> result = simultaneous_calibration(data.T_BF_list, data.T_CO_list)
-        >>> print(f"Hand-eye translation: {result.T_BC[:3, 3]}")
+        ValueError: If the pose lists differ in length or contain fewer than
+            three pose pairs.
     """
     if len(T_BF_list) != len(T_CO_list):
         raise ValueError(
-            f"T_BF_list and T_CO_list must have the same length, "
+            "T_BF_list and T_CO_list must have the same length, "
             f"got {len(T_BF_list)} and {len(T_CO_list)}"
         )
-    if len(T_BF_list) < 2:
-        raise ValueError("At least 2 calibration poses are required")
+    if len(T_BF_list) < 3:
+        raise ValueError("At least 3 calibration poses are required")
 
-    # Default initial guesses
-    if T_BC_init is None:
-        T_BC_init = np.eye(4)
-    if T_FT_init is None:
-        T_FT_init = np.eye(4)
+    T_BC_initial = np.eye(4) if T_BC_init is None else np.array(T_BC_init, dtype=float, copy=True)
+    T_FT_initial = np.eye(4) if T_FT_init is None else np.array(T_FT_init, dtype=float, copy=True)
 
-    # Build the linear system: E = M @ Z
-    # M: coefficient matrix, E: error vector (right-hand side)
     M_blocks = []
-    E_blocks = []
-
+    C_blocks = []
     for T_BF, T_CO in zip(T_BF_list, T_CO_list):
-        M_i = _build_coefficient_matrix(T_BF, T_CO)
-        E_i = _build_error_vector(T_BF, T_CO)
-        M_blocks.append(M_i)
-        E_blocks.append(E_i)
+        M_blocks.append(_build_coefficient_matrix(T_BF, T_CO))
+        C_blocks.append(_build_error_vector(T_BF, T_CO, T_FT_initial, T_BC_initial))
 
     M = np.vstack(M_blocks)
-    E = np.concatenate(E_blocks)
-
-    # Solve with constrained nonlinear least squares
-    x0 = np.zeros(24)
-    result = scipy.optimize.least_squares(
+    C = np.concatenate(C_blocks)
+    algebraic = scipy.optimize.least_squares(
         _residual_function,
-        x0,
+        np.zeros(24),
         method="dogbox",
         ftol=ftol,
         xtol=xtol,
         gtol=gtol,
-        args=(M, E, T_FT_init, T_BC_init),
+        args=(M, C, T_FT_initial, T_BC_initial),
     )
 
-    # Extract corrections from solution vector
-    # Z = [col1(E_rot_T), col2(E_rot_T), col3(E_rot_T), e_trans_T,
-    #      row1(E_C)^T, row2(E_C)^T, row3(E_C)^T]
-    x = result.x
+    E_FT, E_BC = _unpack_corrections(algebraic.x)
+    T_FT_projected = _project_se3(T_FT_initial - E_FT)
+    T_BC_projected = _project_se3(T_BC_initial - E_BC)
 
-    # Tool correction: columns of rotation error + translation error
+    refinement = scipy.optimize.least_squares(
+        _se3_refinement_residual,
+        np.zeros(12),
+        method="trf",
+        ftol=ftol,
+        xtol=xtol,
+        gtol=gtol,
+        args=(T_BF_list, T_CO_list, T_FT_projected, T_BC_projected),
+    )
+
+    T_FT_cal = T_FT_projected @ _se3_exp(refinement.x[:6])
+    T_BC_cal = _se3_exp(refinement.x[6:]) @ T_BC_projected
+    success = bool(algebraic.success and refinement.success)
+    message = (
+        f"Algebraic initialization: {algebraic.message}; "
+        f"SE(3) refinement: {refinement.message}"
+    )
+
+    return CalibrationResult(
+        T_BC=T_BC_cal,
+        T_FT=T_FT_cal,
+        residual=float(la.norm(refinement.fun)),
+        success=success,
+        message=message,
+    )
+
+
+def _build_coefficient_matrix(T_BF: np.ndarray, T_CO: np.ndarray) -> np.ndarray:
+    """Build the 12x24 algebraic coefficient matrix for one pose pair."""
+    rows = []
+    for row_index in range(3):
+        for column_index in range(4):
+            row = np.zeros(24)
+            row[column_index * 3 : column_index * 3 + 3] = T_BF[row_index, :3]
+            row[12 + row_index * 4 : 12 + row_index * 4 + 4] = -T_CO[:, column_index]
+            rows.append(row)
+    return np.asarray(rows)
+
+
+def _build_error_vector(
+    T_BF: np.ndarray,
+    T_CO: np.ndarray,
+    T_FT_init: Optional[np.ndarray] = None,
+    T_BC_init: Optional[np.ndarray] = None,
+) -> np.ndarray:
+    """Build the initial loop-closure discrepancy for one pose pair.
+
+    With identity initial estimates this reduces to the first three rows of
+    ``T_BF - T_CO``, matching the original implementation.
+    """
+    T_FT_initial = np.eye(4) if T_FT_init is None else T_FT_init
+    T_BC_initial = np.eye(4) if T_BC_init is None else T_BC_init
+    discrepancy = T_BF @ T_FT_initial - T_BC_initial @ T_CO
+    return discrepancy[:3, :].flatten()
+
+
+def _residual_function(
+    x: np.ndarray,
+    M: np.ndarray,
+    C: np.ndarray,
+    T_FT_init: np.ndarray,
+    T_BC_init: np.ndarray,
+) -> list:
+    """Evaluate the original algebraic initialization residuals."""
+    residuals = list(M @ x - C)
+
+    for column_start in range(0, 9, 3):
+        column_index = column_start // 3
+        corrected_column = T_FT_init[:3, column_index] - x[column_start : column_start + 3]
+        residuals.append(float(corrected_column @ corrected_column - 1.0))
+
+    for column_index in range(3):
+        correction = np.array([
+            x[12 + column_index],
+            x[16 + column_index],
+            x[20 + column_index],
+        ])
+        corrected_column = T_BC_init[:3, column_index] - correction
+        residuals.append(float(corrected_column @ corrected_column - 1.0))
+
+    return residuals
+
+
+def _unpack_corrections(x: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Recover the two 4x4 auxiliary correction matrices."""
     E_FT = np.zeros((4, 4))
     E_FT[:3, 0] = x[0:3]
     E_FT[:3, 1] = x[3:6]
     E_FT[:3, 2] = x[6:9]
     E_FT[:3, 3] = x[9:12]
 
-    # Hand-eye correction: rows of the 3x4 error matrix
     E_BC = np.zeros((4, 4))
     E_BC[0, :] = x[12:16]
     E_BC[1, :] = x[16:20]
     E_BC[2, :] = x[20:24]
-
-    # Apply corrections
-    T_FT_cal = T_FT_init - E_FT
-    T_BC_cal = T_BC_init - E_BC
-
-    # Normalize rotation matrices to ensure valid SO(3)
-    T_BC_cal[:3, :3] = Rotation.from_matrix(T_BC_cal[:3, :3]).as_matrix()
-    # For tool, typically only translation matters (rotation is identity)
-    # but we normalize anyway for generality
-    T_FT_cal[:3, :3] = Rotation.from_matrix(T_FT_cal[:3, :3]).as_matrix()
-
-    return CalibrationResult(
-        T_BC=T_BC_cal,
-        T_FT=T_FT_cal,
-        residual=float(la.norm(result.fun)),
-        success=result.success,
-        message=result.message,
-    )
+    return E_FT, E_BC
 
 
-# ============================================================================
-# Internal Functions
-# ============================================================================
+def _project_so3(R_tilde: np.ndarray) -> np.ndarray:
+    """Project a 3x3 matrix onto the nearest proper rotation."""
+    U, _, Vt = la.svd(R_tilde)
+    correction = np.eye(3)
+    correction[2, 2] = la.det(U @ Vt)
+    return U @ correction @ Vt
 
 
-def _build_coefficient_matrix(T_BF: np.ndarray, T_CO: np.ndarray) -> np.ndarray:
-    """Build the 12x24 coefficient matrix M_i for one pose pair.
-
-    This implements the matrix expansion from Equation (7) of the paper.
-    The matrix relates the 24 unknown error parameters to the 12 error
-    equations for a single pose.
-
-    The structure is:
-        For each of the 3 rows of T_BF (rows 0,1,2):
-            For each of the 4 columns (cols 0,1,2,3):
-                One equation involving T_BF rotation row and T_CO column.
-
-    Args:
-        T_BF: 4x4 end-effector pose.
-        T_CO: 4x4 object pose in camera frame.
-
-    Returns:
-        12x24 coefficient matrix.
-    """
-    T_CO_neg = -T_CO
-
-    rows = []
-    for i in range(3):  # rows of T_BF
-        r_BF = T_BF[i, :3]  # 1x3 rotation row
-        for j in range(4):  # columns of T_CO
-            row = np.zeros(24)
-            # Tool error block: r_BF at position [j*3 : j*3+3]
-            row[j * 3 : j * 3 + 3] = r_BF
-            # Hand-eye error block: -T_CO column at position [12 + i*4 : 12 + i*4 + 4]
-            row[12 + i * 4 : 12 + i * 4 + 4] = T_CO_neg[:4, j]
-            rows.append(row)
-
-    return np.array(rows)
+def _project_se3(T_tilde: np.ndarray) -> np.ndarray:
+    """Project a matrix onto SE(3), retaining its translation."""
+    T = np.eye(4)
+    T[:3, :3] = _project_so3(T_tilde[:3, :3])
+    T[:3, 3] = T_tilde[:3, 3]
+    return T
 
 
-def _build_error_vector(T_BF: np.ndarray, T_CO: np.ndarray) -> np.ndarray:
-    """Build the 12x1 error vector for one pose pair.
-
-    This is the right-hand side of the linear system, computed as
-    the first 3 rows of (T_BF - T_CO) flattened.
-
-    Args:
-        T_BF: 4x4 end-effector pose.
-        T_CO: 4x4 object pose in camera frame.
-
-    Returns:
-        12-element error vector.
-    """
-    return (T_BF - T_CO)[:3, :].flatten()
+def _skew(vector: np.ndarray) -> np.ndarray:
+    return np.array([
+        [0.0, -vector[2], vector[1]],
+        [vector[2], 0.0, -vector[0]],
+        [-vector[1], vector[0], 0.0],
+    ])
 
 
-def _residual_function(
-    x: np.ndarray,
-    M: np.ndarray,
-    E: np.ndarray,
-    T_FT_init: np.ndarray,
-    T_BC_init: np.ndarray,
-) -> list:
-    """Compute residuals for the least-squares optimization.
+def _se3_exp(xi: np.ndarray) -> np.ndarray:
+    """Map ``xi=[rho, phi]`` from se(3) to SE(3)."""
+    xi_hat = np.zeros((4, 4))
+    xi_hat[:3, :3] = _skew(xi[3:6])
+    xi_hat[:3, 3] = xi[:3]
+    T = expm(xi_hat)
+    T[3, :] = [0.0, 0.0, 0.0, 1.0]
+    return T
 
-    Includes:
-    1. Linear system residuals: M @ x - E
-    2. Rotation column-norm constraints for both T_FT and T_BC
 
-    The rotation constraints ensure that the corrected rotation matrices
-    remain valid (columns have unit norm), following SO(3) constraints.
-
-    Args:
-        x:         24-element solution vector.
-        M:         Coefficient matrix (Nx24).
-        E:         Error vector (Nx1).
-        T_FT_init: Initial tool transformation.
-        T_BC_init: Initial hand-eye transformation.
-
-    Returns:
-        List of residual values.
-    """
-    residuals = []
-
-    # Linear system residuals: M @ x - E
-    for row_idx in range(M.shape[0]):
-        val = sum(M[row_idx, k] * x[k] for k in range(24)) - E[row_idx]
-        residuals.append(val)
-
-    # Rotation column-norm constraints for tool (T_FT)
-    # Columns of the corrected rotation should have unit norm
-    # x[0:3] = col1, x[3:6] = col2, x[6:9] = col3 of rotation error
-    for col_start in range(0, 9, 3):
-        col_idx = col_start // 3
-        norm_sq = sum((T_FT_init[r, col_idx] - x[col_start + r]) ** 2 for r in range(3))
-        residuals.append(norm_sq - 1.0)
-
-    # Rotation column-norm constraints for hand-eye (T_BC)
-    # x[12:16] = row0, x[16:20] = row1, x[20:24] = row2 of E_BC
-    # Reconstructing column constraints from rows:
-    # col_j of corrected R_BC = [T_BC_init[0,j]-x[12+j], T_BC_init[1,j]-x[16+j], T_BC_init[2,j]-x[20+j]]
-    for j in range(3):
-        norm_sq = (
-            (T_BC_init[0, j] - x[12 + j]) ** 2
-            + (T_BC_init[1, j] - x[16 + j]) ** 2
-            + (T_BC_init[2, j] - x[20 + j]) ** 2
-        )
-        residuals.append(norm_sq - 1.0)
-
-    return residuals
+def _se3_refinement_residual(
+    z: np.ndarray,
+    T_BF_list: List[np.ndarray],
+    T_CO_list: List[np.ndarray],
+    T_FT_projected: np.ndarray,
+    T_BC_projected: np.ndarray,
+) -> np.ndarray:
+    """Evaluate the unweighted chordal AX-YB residual on SE(3)."""
+    T_FT = T_FT_projected @ _se3_exp(z[:6])
+    T_BC = _se3_exp(z[6:]) @ T_BC_projected
+    return np.concatenate([
+        (T_BF @ T_FT - T_BC @ T_CO)[:3, :].flatten()
+        for T_BF, T_CO in zip(T_BF_list, T_CO_list)
+    ])

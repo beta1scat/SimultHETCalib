@@ -7,7 +7,7 @@ Full Monte Carlo reproduction of the simulation experiments from the paper.
 
 This script runs 100 independent Monte Carlo trials for each combination
 of noise level and number of calibration poses, comparing:
-  - Proposed method: Simultaneous calibration (C = AX - YB)
+  - Proposed method: Algebraic initialization with SE(3) refinement
   - Baseline: Daniilidis hand-eye + Four-point TCP (decoupled)
 
 Results are printed as tables and optionally saved as publication-quality
@@ -122,7 +122,7 @@ def run_single_trial(
     if t_FT_base > 2:
         return None
 
-    # --- Grasp error C = T_BF @ T_FT - T_BC @ T_CO (validation) ---
+    # --- Held-out loop-closure consistency ---
     # Generate 1000 validation pose pairs
     valid_data = generate_synthetic_data(
         T_FT_gt=T_FT_GT,
@@ -236,8 +236,8 @@ def print_results_table(results, noise_levels, num_poses_list):
             ("r_BC", "R_BC error (deg)"),
             ("t_BC", "t_BC error (mm)"),
             ("t_FT", "t_FT error (mm)"),
-            ("r_C", "R_C grasp error (deg)"),
-            ("t_C", "t_C grasp error (mm)"),
+            ("r_C", "Loop rotation discrepancy (deg)"),
+            ("t_C", "Loop translation discrepancy (mm)"),
         ]
 
         for key_prefix, label in metrics:

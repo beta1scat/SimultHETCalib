@@ -3,7 +3,7 @@ Publication-quality visualization functions for calibration results.
 
 Generates figures matching the paper style:
 - Violin plots for calibration error comparison (Fig. 3)
-- Violin plots for grasp error C comparison (Fig. 4)
+- Violin plots for held-out loop-closure consistency (Fig. 4)
 - Grasp accuracy target plots (Fig. 7)
 - Real-world grasp error distribution (Fig. 10)
 """
@@ -163,10 +163,10 @@ def plot_grasp_error_violin(
     save_path: Optional[str] = None,
     dpi: int = 300,
 ) -> plt.Figure:
-    """Generate violin plots comparing grasp error C between methods.
+    """Generate violin plots comparing held-out loop-closure discrepancies.
 
     Reproduces Figure 4 from the paper: a 3x2 grid showing rotation and
-    translation components of the grasp error C across noise levels.
+    translation components of the loop-closure discrepancy across noise levels.
 
     Args:
         results: Dictionary with structure:

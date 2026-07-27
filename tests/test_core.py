@@ -1,5 +1,5 @@
 """
-Unit tests for simulthetcalib.core module (main C = AX - YB solver).
+Unit tests for the algebraic initialization and SE(3) refinement.
 """
 
 import numpy as np
@@ -11,6 +11,9 @@ from simulthetcalib.core import (
     CalibrationResult,
     _build_coefficient_matrix,
     _build_error_vector,
+    _project_se3,
+    _project_so3,
+    _se3_exp,
 )
 from simulthetcalib.utils import (
     euler_to_SE3,
@@ -140,10 +143,10 @@ class TestSimultaneousCalibration:
             simultaneous_calibration(T1, T2)
 
     def test_input_validation_too_few_poses(self):
-        """Should raise ValueError if fewer than 2 poses."""
+        """Should raise ValueError if fewer than 3 poses."""
         T1 = [np.eye(4)]
         T2 = [np.eye(4)]
-        with pytest.raises(ValueError, match="At least 2"):
+        with pytest.raises(ValueError, match="At least 3"):
             simultaneous_calibration(T1, T2)
 
     def test_more_poses_improves_accuracy(self):
@@ -210,13 +213,57 @@ class TestInternalFunctions:
     def test_error_vector_shape(self):
         T_BF = euler_to_SE3(90, 45, 30, 300, 400, 200)
         T_CO = euler_to_SE3(10, 20, 30, 50, 60, 70)
-        E = _build_error_vector(T_BF, T_CO)
-        assert E.shape == (12,)
+        C = _build_error_vector(T_BF, T_CO)
+        assert C.shape == (12,)
 
     def test_error_vector_content(self):
-        """Error vector should be the first 3 rows of (T_BF - T_CO) flattened."""
+        """Identity initialization should reproduce the original discrepancy."""
         T_BF = euler_to_SE3(90, 45, 30, 300, 400, 200)
         T_CO = euler_to_SE3(10, 20, 30, 50, 60, 70)
-        E = _build_error_vector(T_BF, T_CO)
+        C = _build_error_vector(T_BF, T_CO)
         expected = (T_BF - T_CO)[:3, :].flatten()
-        np.testing.assert_allclose(E, expected)
+        np.testing.assert_allclose(C, expected)
+
+    def test_error_vector_uses_custom_initial_estimates(self):
+        T_BF = euler_to_SE3(90, 45, 30, 300, 400, 200)
+        T_CO = euler_to_SE3(10, 20, 30, 50, 60, 70)
+        T_FT = euler_to_SE3(2, 3, 4, 10, 20, 30)
+        T_BC = euler_to_SE3(5, 6, 7, 100, 200, 300)
+
+        C = _build_error_vector(T_BF, T_CO, T_FT, T_BC)
+        expected = (T_BF @ T_FT - T_BC @ T_CO)[:3, :].flatten()
+        np.testing.assert_allclose(C, expected)
+
+    def test_project_so3_returns_proper_rotation(self):
+        R_tilde = np.array([
+            [1.0, 0.2, 0.0],
+            [0.1, 0.8, -0.3],
+            [0.0, 0.4, 1.2],
+        ])
+
+        R = _project_so3(R_tilde)
+
+        np.testing.assert_allclose(R.T @ R, np.eye(3), atol=1e-12)
+        np.testing.assert_allclose(la.det(R), 1.0, atol=1e-12)
+
+    def test_project_se3_retains_translation(self):
+        T_tilde = np.eye(4)
+        T_tilde[:3, :3] = np.array([
+            [1.0, 0.2, 0.0],
+            [0.1, 0.8, -0.3],
+            [0.0, 0.4, 1.2],
+        ])
+        T_tilde[:3, 3] = [10.0, 20.0, 30.0]
+
+        T = _project_se3(T_tilde)
+
+        np.testing.assert_allclose(T[:3, 3], T_tilde[:3, 3])
+        np.testing.assert_allclose(T[3, :], [0.0, 0.0, 0.0, 1.0])
+
+    def test_se3_exp_returns_valid_transform(self):
+        T = _se3_exp(np.array([10.0, 20.0, 30.0, 0.1, -0.2, 0.3]))
+        R = T[:3, :3]
+
+        np.testing.assert_allclose(R.T @ R, np.eye(3), atol=1e-12)
+        np.testing.assert_allclose(la.det(R), 1.0, atol=1e-12)
+        np.testing.assert_allclose(T[3, :], [0.0, 0.0, 0.0, 1.0])

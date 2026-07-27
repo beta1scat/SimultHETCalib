@@ -70,7 +70,7 @@ def load_tool_poses(filepath: Path):
 
 
 def evaluate_grasp_errors(T_BF_list, T_CO_list, T_FT, T_BC, label=""):
-    """Compute and print grasp alignment errors for all pose pairs."""
+    """Compute and print loop-closure discrepancies for all pose pairs."""
     r_errors = []
     t_errors = []
     for T_BF, T_CO in zip(T_BF_list, T_CO_list):
@@ -80,11 +80,11 @@ def evaluate_grasp_errors(T_BF_list, T_CO_list, T_FT, T_BC, label=""):
 
     print(f"\n  {label}:")
     print(
-        f"    Grasp rotation error:    mean={np.mean(r_errors):.4f} deg, "
+        f"    Loop rotation discrepancy:    mean={np.mean(r_errors):.4f} deg, "
         f"std={np.std(r_errors):.4f} deg"
     )
     print(
-        f"    Grasp translation error: mean={np.mean(t_errors):.4f} mm,  "
+        f"    Loop translation discrepancy: mean={np.mean(t_errors):.4f} mm,  "
         f"std={np.std(t_errors):.4f} mm"
     )
     return r_errors, t_errors
@@ -120,7 +120,7 @@ def main():
     # 2. Proposed Method: Simultaneous calibration
     # ------------------------------------------------------------------
     print("\n" + "-" * 70)
-    print("Method 1: Proposed Simultaneous Calibration (C = AX - YB)")
+    print("Method 1: Simultaneous Calibration with SE(3) Refinement")
     print("-" * 70)
 
     result: CalibrationResult = simultaneous_calibration(
@@ -152,10 +152,10 @@ def main():
     print(T_FT_baseline)
 
     # ------------------------------------------------------------------
-    # 4. Compare grasp alignment errors
+    # 4. Compare loop-closure consistency
     # ------------------------------------------------------------------
     print("\n" + "-" * 70)
-    print("Grasp Alignment Error Comparison (C = T_BF @ T_FT - T_BC @ T_CO)")
+    print("Loop-Closure Consistency Comparison")
     print("-" * 70)
 
     evaluate_grasp_errors(
@@ -171,7 +171,7 @@ def main():
     )
 
     print("\n" + "=" * 70)
-    print("Done! The proposed method achieves lower grasp alignment error")
+    print("Done! The proposed method achieves lower loop-closure discrepancy")
     print("by jointly optimizing hand-eye and tool transformations.")
     print("=" * 70)
 

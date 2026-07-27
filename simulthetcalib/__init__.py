@@ -1,8 +1,8 @@
 """
 SimultHETCalib: Simultaneous Hand-Eye and Tool Coordinate System Calibration
 
-A unified framework for the simultaneous calibration of hand-eye transformation
-and Tool Coordinate System (TCS) based on a joint optimization model (C = AX - YB).
+A framework for simultaneous hand-eye and Tool Coordinate System (TCS)
+calibration using algebraic initialization and refinement on SE(3).
 
 Reference:
     "A Simultaneous Hand-Eye and Tool Coordinate System Calibration Framework

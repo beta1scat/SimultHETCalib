@@ -354,11 +354,11 @@ def compute_grasp_error(
     T_BC: np.ndarray,
     T_CO: np.ndarray,
 ) -> Tuple[float, float]:
-    """Compute the grasp error C = T_BF @ T_FT - T_BC @ T_CO.
+    """Compute rotation and translation loop-closure discrepancies.
 
-    This is the core error metric from the paper (Equation 2). It measures
-    how well the calibrated parameters align the robot kinematic chain with
-    the vision-based observation.
+    The two transforms are compared as rigid poses. Their matrix difference is
+    not treated as a rigid transformation or as an independently measured
+    physical grasping error.
 
     Args:
         T_BF: Flange pose in base frame (from robot).

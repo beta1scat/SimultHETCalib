@@ -2,7 +2,7 @@
 
 **Simultaneous Hand-Eye and Tool Coordinate System Calibration for Robotic Grasping**
 
-A unified Python framework for the simultaneous calibration of hand-eye transformation (T_BC) and Tool Coordinate System (T_FT) based on a joint optimization model **C = AX - YB**.
+A Python framework for simultaneous hand-eye and Tool Coordinate System (TCS) calibration using algebraic initialization and structure-preserving refinement on **SE(3)**.
 
 > **Paper:** *"A Simultaneous Hand-Eye and Tool Coordinate System Calibration Framework for Robotic Grasping"*
 
@@ -10,7 +10,7 @@ A unified Python framework for the simultaneous calibration of hand-eye transfor
 
 ## Overview
 
-Traditional robot calibration methods solve hand-eye calibration and tool calibration **separately** (decoupled approach), which propagates errors between the two steps. This framework proposes a **simultaneous** approach that jointly optimizes both transformations in a single constrained nonlinear least-squares problem, resulting in significantly lower grasping errors.
+Traditional robot calibration methods solve hand-eye calibration and tool calibration **separately**. This framework estimates both transformations simultaneously from the same kinematic loop. The original 24-parameter linear model is retained as an efficient initialization, while the final estimates are refined on **SE(3)** so that every output is a valid rigid transformation.
 
 ### Kinematic Chain
 
@@ -28,15 +28,15 @@ The kinematic constraint is:
 T_BF @ T_FT = T_BC @ T_CO
 ```
 
-The error model solved by this framework:
+The final constrained objective is:
 
 ```
-C = A * X - Y * B
+minimize sum_i ||T_BF[i] @ T_FT - T_BC @ T_CO[i]||_F^2
 ```
 
-where A = T_BF, B = T_CO, X = E_T (tool correction), Y = E_C (hand-eye correction).
+The matrix difference is a chordal loop-closure residual in the ambient matrix space; it is not interpreted as a rigid transformation. Additive correction matrices are used only during algebraic initialization.
 
-## Key Results
+## Results Reported in the Paper
 
 | Metric | Proposed Method | Baseline (Decoupled) | Improvement |
 |--------|:--------------:|:--------------------:|:-----------:|
@@ -147,7 +147,7 @@ print(result.T_FT)
 SimultHETCalib/
 ├── simulthetcalib/             # Main Python package
 │   ├── __init__.py             # Public API exports
-│   ├── core.py                 # C = AX - YB solver (proposed method)
+│   ├── core.py                 # Algebraic initialization and SE(3) refinement
 │   ├── utils.py                # Transformations, noise, synthetic data, metrics
 │   ├── visualization.py        # Publication-quality plots
 │   └── baselines/              # Baseline methods for comparison
@@ -262,20 +262,18 @@ This codebase uses consistent notation following the paper:
 | T_BC | Camera pose in base frame (hand-eye transformation) |
 | T_CO | Object pose in camera frame (from vision system) |
 | T_BT | Tool pose in base frame = T_BF @ T_FT |
-| E_T | Error correction for tool coordinate system |
-| E_C | Error correction for hand-eye transformation |
+| E_T | Auxiliary tool correction used only for algebraic initialization |
+| E_C | Auxiliary hand-eye correction used only for algebraic initialization |
 
 ## Method Details
 
-The proposed method solves the simultaneous calibration as a constrained nonlinear least-squares problem:
+The solver uses three stages:
 
-1. **Error Model**: Starting from the kinematic constraint T_BF @ T_FT = T_BC @ T_CO, define error corrections E_T and E_C such that T_FT_cal = T_FT_init - E_T and T_BC_cal = T_BC_init - E_C.
+1. **Algebraic initialization**: Auxiliary matrices `E_T` and `E_C` are estimated with the original 24-parameter least-squares system. These matrices are algebraic corrections, not rigid-body perturbations.
 
-2. **Linear System**: The error model is expanded into a linear system E = M @ Z where Z contains the 24 unknowns (12 for E_T + 12 for E_C).
+2. **SVD projection**: The two unconstrained rotation blocks are projected to the nearest elements of `SO(3)` using `U @ diag(1, 1, det(U @ V.T)) @ V.T`.
 
-3. **Constrained Optimization**: Solved via `scipy.optimize.least_squares` with the `dogbox` method, adding 6 rotation column-norm constraints (3 for T_FT + 3 for T_BC) to ensure valid SO(3) rotation matrices.
-
-4. **Post-processing**: Rotation matrices are normalized using `scipy.spatial.transform.Rotation` to guarantee valid SE(3) results.
+3. **SE(3) refinement**: Twelve tangent-space parameters update `T_FT` and `T_BC` multiplicatively through the exponential map while minimizing the unweighted chordal loop-closure residual. Consequently, all final rotations satisfy `R.T @ R = I` and `det(R) = 1`.
 
 ## Citation
 

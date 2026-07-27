@@ -100,9 +100,9 @@ def main():
     print(f"    Translation error: {t_err_FT:.4f} mm")
 
     # ------------------------------------------------------------------
-    # 5. Validate with grasp error C = T_BF @ T_FT - T_BC @ T_CO
+    # 5. Evaluate loop-closure consistency on the calibration poses
     # ------------------------------------------------------------------
-    print("\nGrasp alignment errors (C = T_BF @ T_FT - T_BC @ T_CO):")
+    print("\nLoop-closure discrepancies (T_BF @ T_FT vs. T_BC @ T_CO):")
     grasp_r_errors = []
     grasp_t_errors = []
     for T_BF, T_CO in zip(data.T_BF_list, data.T_CO_list):
