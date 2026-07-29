@@ -21,23 +21,16 @@ from matplotlib.ticker import MaxNLocator
 # Publication style settings
 matplotlib.rcParams["font.family"] = "Times New Roman"
 matplotlib.rcParams["mathtext.default"] = "regular"
-matplotlib.rcParams["font.size"] = 12
+matplotlib.rcParams["font.size"] = 17
 
-# Color scheme
-COLOR_OURS = "#F40009"  # Red for proposed method
-COLOR_BASELINE = "#0032A0"  # Blue for baseline method
+# Figure 3/4 color scheme
+COLOR_OURS = "#1F77B4"  # Original Matplotlib blue for proposed method
+COLOR_BASELINE = "#FF7F0E"  # Original Matplotlib orange for baseline method
 
 
 def mm2inches(mm: float) -> float:
     """Convert millimeters to inches for matplotlib figure sizing."""
     return round(mm * 0.0393701, 4)
-
-
-def filter_outliers(data: np.ndarray) -> np.ndarray:
-    """Remove outliers beyond 1.5*IQR from data for cleaner violin plots."""
-    q25, q75 = np.percentile(data, [25, 75])
-    iqr = q75 - q25
-    return data[(data >= q25 - 1.5 * iqr) & (data <= q75 + 1.5 * iqr)]
 
 
 # ============================================================================
@@ -49,110 +42,31 @@ def plot_calibration_error_violin(
     results: Dict,
     save_path: Optional[str] = None,
     dpi: int = 300,
+    noise_levels: Optional[List[float]] = None,
+    num_points_list: Optional[List[int]] = None,
 ) -> plt.Figure:
-    """Generate violin plots comparing hand-eye and TCP calibration errors.
+    """Generate Figure 3 from all finite successful attempt values."""
+    noise_levels = [0.01, 0.1, 0.5] if noise_levels is None else list(noise_levels)
+    num_points_list = [6, 8, 10, 12] if num_points_list is None else list(num_points_list)
+    if len(noise_levels) != 3:
+        raise ValueError("Figure 3 requires exactly three noise levels")
 
-    Reproduces Figure 3 from the paper: a 3x3 grid of violin plots showing
-    rotation error of T_BC, translation error of T_BC, and translation error
-    of T_FT across different noise levels and number of calibration points.
-
-    Args:
-        results: Dictionary with structure:
-            {
-                (noise_level, num_points): {
-                    "r_BC_ours": np.ndarray,    # rotation errors of T_BC (ours)
-                    "r_BC_baseline": np.ndarray, # rotation errors of T_BC (baseline)
-                    "t_BC_ours": np.ndarray,    # translation errors of T_BC (ours)
-                    "t_BC_baseline": np.ndarray,
-                    "t_FT_ours": np.ndarray,    # translation errors of T_FT (ours)
-                    "t_FT_baseline": np.ndarray,
-                }
-            }
-            noise_levels: [0.01, 0.1, 0.5], num_points: [6, 8, 10, 12]
-        save_path: Path to save the figure. If None, figure is shown.
-        dpi: Resolution for saving.
-
-    Returns:
-        matplotlib Figure object.
-    """
-    noise_levels = [0.01, 0.1, 0.5]
-    num_points_list = [6, 8, 10, 12]
-
-    fig, axes = plt.subplots(3, 3, figsize=(mm2inches(350), mm2inches(200)))
-
-    x_odd = np.arange(1, 8, 2)
-    x_even = np.arange(2, 9, 2)
-
+    fig, axes = plt.subplots(3, 3, figsize=(mm2inches(350), mm2inches(205)), squeeze=False)
     metrics = [
-        ("r_BC", r"$^{B}\mathbf{R}_{C}$ error (deg)"),
-        ("t_BC", r"$^{B}\mathbf{t}_{C}$ error (mm)"),
-        ("t_FT", r"$^{F}\mathbf{t}_{T}$ error (mm)"),
+        ("bc_rotation_deg", r"$^{B}\mathbf{R}_{C}$ error (deg)"),
+        ("bc_translation_mm", r"$^{B}\mathbf{t}_{C}$ error (mm)"),
+        ("ft_translation_mm", r"$^{F}\mathbf{t}_{T}$ error (mm)"),
     ]
-
-    labels = [f"$\\sigma$={nl}" for nl in noise_levels]
-
     for row, noise in enumerate(noise_levels):
-        for col, (metric_key, ylabel) in enumerate(metrics):
+        for col, (metric, title) in enumerate(metrics):
             ax = axes[row, col]
-
-            data_ours = [
-                filter_outliers(results[(noise, n)][f"{metric_key}_ours"])
-                for n in num_points_list
-            ]
-            data_baseline = [
-                filter_outliers(results[(noise, n)][f"{metric_key}_baseline"])
-                for n in num_points_list
-            ]
-
-            vp_ours = ax.violinplot(data_ours, positions=x_odd, showmeans=True)
-            vp_base = ax.violinplot(data_baseline, positions=x_even, showmeans=True)
-
-            # Style violins
-            for body in vp_ours["bodies"]:
-                body.set_facecolor(COLOR_OURS)
-                body.set_alpha(0.7)
-            for key in ("cmeans", "cmins", "cmaxes", "cbars"):
-                if key in vp_ours:
-                    vp_ours[key].set_color(COLOR_OURS)
-
-            for body in vp_base["bodies"]:
-                body.set_facecolor(COLOR_BASELINE)
-                body.set_alpha(0.7)
-            for key in ("cmeans", "cmins", "cmaxes", "cbars"):
-                if key in vp_base:
-                    vp_base[key].set_color(COLOR_BASELINE)
-
-            ax.grid(True, axis="y", alpha=0.3)
-            ax.yaxis.set_major_locator(MaxNLocator(4))
-            ax.set_xticks([1.5, 3.5, 5.5, 7.5])
-            ax.set_xticklabels(num_points_list)
-
+            _plot_method_distributions(ax, results, noise, num_points_list, metric)
+            ax.set_title(f"({chr(ord('a') + row * 3 + col)}) {title}", fontsize=18, loc="left")
             if row == 2:
-                ax.set_xlabel("Number of calibration poses")
+                ax.set_xlabel("Number of calibration poses", fontsize=17)
             if col == 0:
-                ax.set_ylabel(labels[row], fontsize=11)
-
-            # Subplot label (a, b, c, ...)
-            label_char = chr(ord("a") + row * 3 + col)
-            ax.set_title(f"{label_char}) {ylabel}", fontsize=10, loc="left")
-
-    # Legend
-    from matplotlib.patches import Patch
-
-    legend_elements = [
-        Patch(facecolor=COLOR_OURS, alpha=0.7, label="Ours"),
-        Patch(facecolor=COLOR_BASELINE, alpha=0.7, label="Baseline"),
-    ]
-    fig.legend(
-        handles=legend_elements,
-        loc="upper center",
-        ncol=2,
-        fontsize=11,
-        frameon=False,
-        bbox_to_anchor=(0.5, 1.02),
-    )
-
-    plt.tight_layout()
+                ax.set_ylabel(f"$\\sigma$={noise:g}", fontsize=17)
+    _finish_comparison_figure(fig, legend_fontsize=17)
     if save_path:
         fig.savefig(save_path, dpi=dpi, bbox_inches="tight")
     return fig
@@ -162,103 +76,80 @@ def plot_grasp_error_violin(
     results: Dict,
     save_path: Optional[str] = None,
     dpi: int = 300,
+    noise_levels: Optional[List[float]] = None,
+    num_points_list: Optional[List[int]] = None,
 ) -> plt.Figure:
-    """Generate violin plots comparing held-out loop-closure discrepancies.
+    """Generate Figure 4 from held-out pair means without filtering."""
+    noise_levels = [0.01, 0.1, 0.5] if noise_levels is None else list(noise_levels)
+    num_points_list = [6, 8, 10, 12] if num_points_list is None else list(num_points_list)
+    if len(noise_levels) != 3:
+        raise ValueError("Figure 4 requires exactly three noise levels")
 
-    Reproduces Figure 4 from the paper: a 3x2 grid showing rotation and
-    translation components of the loop-closure discrepancy across noise levels.
-
-    Args:
-        results: Dictionary with structure:
-            {
-                (noise_level, num_points): {
-                    "r_C_ours": np.ndarray,
-                    "r_C_baseline": np.ndarray,
-                    "t_C_ours": np.ndarray,
-                    "t_C_baseline": np.ndarray,
-                }
-            }
-        save_path: Path to save the figure.
-        dpi: Resolution.
-
-    Returns:
-        matplotlib Figure object.
-    """
-    noise_levels = [0.01, 0.1, 0.5]
-    num_points_list = [6, 8, 10, 12]
-
-    fig, axes = plt.subplots(3, 2, figsize=(mm2inches(250), mm2inches(200)))
-
-    x_odd = np.arange(1, 8, 2)
-    x_even = np.arange(2, 9, 2)
-
+    fig, axes = plt.subplots(3, 2, figsize=(mm2inches(250), mm2inches(205)), squeeze=False)
     metrics = [
-        ("r_C", r"$\mathbf{R}_{C}$ error (deg)"),
-        ("t_C", r"$\mathbf{t}_{C}$ error (mm)"),
+        ("loop_rotation_deg", "Rotation error on held-out poses (deg)"),
+        ("loop_translation_mm", "Translation error on held-out poses (mm)"),
     ]
-
     for row, noise in enumerate(noise_levels):
-        for col, (metric_key, ylabel) in enumerate(metrics):
+        for col, (metric, title) in enumerate(metrics):
             ax = axes[row, col]
-
-            data_ours = [
-                filter_outliers(results[(noise, n)][f"{metric_key}_ours"])
-                for n in num_points_list
-            ]
-            data_baseline = [
-                filter_outliers(results[(noise, n)][f"{metric_key}_baseline"])
-                for n in num_points_list
-            ]
-
-            vp_ours = ax.violinplot(data_ours, positions=x_odd, showmeans=True)
-            vp_base = ax.violinplot(data_baseline, positions=x_even, showmeans=True)
-
-            for body in vp_ours["bodies"]:
-                body.set_facecolor(COLOR_OURS)
-                body.set_alpha(0.7)
-            for key in ("cmeans", "cmins", "cmaxes", "cbars"):
-                if key in vp_ours:
-                    vp_ours[key].set_color(COLOR_OURS)
-
-            for body in vp_base["bodies"]:
-                body.set_facecolor(COLOR_BASELINE)
-                body.set_alpha(0.7)
-            for key in ("cmeans", "cmins", "cmaxes", "cbars"):
-                if key in vp_base:
-                    vp_base[key].set_color(COLOR_BASELINE)
-
-            ax.grid(True, axis="y", alpha=0.3)
-            ax.yaxis.set_major_locator(MaxNLocator(4))
-            ax.set_xticks([1.5, 3.5, 5.5, 7.5])
-            ax.set_xticklabels(num_points_list)
-
+            _plot_method_distributions(ax, results, noise, num_points_list, metric)
+            ax.set_title(f"({chr(ord('a') + row * 2 + col)}) {title}", fontsize=16, loc="left")
             if row == 2:
-                ax.set_xlabel("Number of calibration poses")
-
-            label_char = chr(ord("a") + row * 2 + col)
-            ax.set_title(
-                f"{label_char}) {ylabel} ($\\sigma$={noise})", fontsize=10, loc="left"
-            )
-
-    from matplotlib.patches import Patch
-
-    legend_elements = [
-        Patch(facecolor=COLOR_OURS, alpha=0.7, label="Ours"),
-        Patch(facecolor=COLOR_BASELINE, alpha=0.7, label="Baseline"),
-    ]
-    fig.legend(
-        handles=legend_elements,
-        loc="upper center",
-        ncol=2,
-        fontsize=11,
-        frameon=False,
-        bbox_to_anchor=(0.5, 1.02),
-    )
-
-    plt.tight_layout()
+                ax.set_xlabel("Number of calibration poses", fontsize=15)
+            if col == 0:
+                ax.set_ylabel(f"$\\sigma$={noise:g}", fontsize=15)
+            ax.tick_params(axis="both", labelsize=14)
+    _finish_comparison_figure(fig, legend_fontsize=15)
     if save_path:
         fig.savefig(save_path, dpi=dpi, bbox_inches="tight")
     return fig
+
+
+def _plot_method_distributions(ax, results, noise, pose_counts, metric):
+    """Plot every finite value, using a point when a violin is undefined."""
+    offsets = {"proposed": -0.18, "baseline": 0.18}
+    colors = {"proposed": COLOR_OURS, "baseline": COLOR_BASELINE}
+    for method in METHODS_FOR_PLOTS:
+        for index, poses in enumerate(pose_counts):
+            values = np.asarray(results.get((noise, poses), {}).get(f"{metric}_{method}", []), dtype=float)
+            values = values[np.isfinite(values)]
+            position = index + offsets[method]
+            if len(values) >= 2 and np.ptp(values) > 0:
+                violin = ax.violinplot([values], positions=[position], widths=0.3, showmeans=True, showextrema=True)
+                for body in violin["bodies"]:
+                    body.set_facecolor(colors[method])
+                    body.set_edgecolor(colors[method])
+                    body.set_alpha(0.3)
+                for key in ("cmeans", "cmins", "cmaxes", "cbars"):
+                    violin[key].set_color(colors[method])
+            elif len(values):
+                ax.scatter(np.full(len(values), position), values, color=colors[method], s=14, zorder=3)
+    ax.set_xticks(range(len(pose_counts)), pose_counts)
+    ax.tick_params(axis="both", labelsize=16)
+    ax.yaxis.set_major_locator(MaxNLocator(5))
+    ax.grid(True, axis="y", alpha=0.25)
+    ax.margins(y=0.08)
+
+
+METHODS_FOR_PLOTS = ("proposed", "baseline")
+
+
+def _finish_comparison_figure(fig, legend_fontsize=17):
+    from matplotlib.patches import Patch
+
+    fig.legend(
+        handles=[
+            Patch(facecolor=COLOR_OURS, alpha=0.3, label="Proposed"),
+            Patch(facecolor=COLOR_BASELINE, alpha=0.3, label="Baseline"),
+        ],
+        loc="upper center",
+        ncol=2,
+        frameon=False,
+        bbox_to_anchor=(0.5, 1.01),
+        fontsize=legend_fontsize,
+    )
+    fig.tight_layout(rect=(0, 0, 1, 0.96))
 
 
 # ============================================================================
@@ -521,11 +412,11 @@ def print_comparison_table(
     print("-" * (35 + 12 * len(noise_levels)))
 
     metrics = [
-        ("r_BC", "B_R_C (deg, Ours/Baseline)"),
-        ("t_BC", "B_t_C (mm, Ours/Baseline)"),
-        ("t_FT", "F_t_T (mm, Ours/Baseline)"),
-        ("r_C", "R_C (deg, Ours/Baseline)"),
-        ("t_C", "t_C (mm, Ours/Baseline)"),
+        ("bc_rotation_deg", "B_R_C (deg, Proposed/Baseline)"),
+        ("bc_translation_mm", "B_t_C (mm, Proposed/Baseline)"),
+        ("ft_translation_mm", "F_t_T (mm, Proposed/Baseline)"),
+        ("loop_rotation_deg", r"$\Delta$ rotation (deg, Proposed/Baseline)"),
+        ("loop_translation_mm", r"$\Delta$ translation (mm, Proposed/Baseline)"),
     ]
 
     for key, label in metrics:
@@ -533,7 +424,7 @@ def print_comparison_table(
         for nl in noise_levels:
             if (nl, num_points) in results:
                 r = results[(nl, num_points)]
-                ours_key = f"{key}_ours"
+                ours_key = f"{key}_proposed"
                 base_key = f"{key}_baseline"
                 if ours_key in r and base_key in r:
                     ours_val = np.mean(r[ours_key])

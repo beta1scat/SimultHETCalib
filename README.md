@@ -218,25 +218,69 @@ from simulthetcalib import (
 )
 ```
 
-## Reproducing Paper Results
+## Reproducing Figures 3 and 4
 
-### Quick sanity check (10 trials, ~30 seconds)
+The reproduction uses Gaussian noise and a deterministic master seed of
+`20262026`. The full grid is noise `[0.01, 0.1, 0.5]` by pose count
+`[6, 8, 10, 12]`, with exactly 100 attempts per configuration and 1,000
+independently generated held-out pose pairs per attempt. Failed method attempts
+are recorded but never replaced. Results are not rejected by an error threshold,
+and plots use all finite successful values without IQR filtering.
+
+The proposed method is `simultaneous_calibration`. The decoupled baseline is
+Daniilidis hand-eye calibration plus four-point TCP calibration. Both methods
+are attempted independently, so one method's failure does not discard the
+other method's finite result.
+
+### Quick sanity check
 
 ```bash
 uv run python examples/reproduce_paper.py --quick
 ```
 
-### Full reproduction (100 trials, 3 noise levels x 4 pose counts, ~10 minutes)
+Quick mode uses two attempts, 20 held-out pairs, `sigma=0.5`, and six poses. It
+is intended only to verify the pipeline.
+
+### Full reproduction
 
 ```bash
 uv run python examples/reproduce_paper.py --save-figures
 ```
 
+Outputs are written under `results/figure34/`:
+
+- `manifest.json`: configuration, method, policy, schema, and record counts
+- `trial_records.csv`: every method attempt and its finite aggregate metrics
+- `summary.csv`: descriptive statistics and success/failure counts
+- `failures.csv`: method-specific failed attempts
+- `metrics.npz`: all successful trial metrics and every held-out pair value
+- `Figure3.pdf`, `Figure3.png`, `Figure4.pdf`, `Figure4.png` when `--save-figures` is used
+
+Figure 3 is a 3x3 grid with noise by row and camera rotation, camera
+translation, and tool translation error by column. Figure 4 is a 3x2 grid of
+held-out relative loop-closure rotation and translation. Proposed results use
+the original blue and baseline results use the original orange. All finite
+outcomes are shown without metric-based rejection or IQR filtering.
+
+Regenerate the figures from saved trial data without rerunning Monte Carlo:
+
+```bash
+uv run python examples/reproduce_paper.py --plot-only \
+  --output-dir results/figure34 --paper-dir ../../ISR-R1
+```
+
 ### Custom configuration
 
 ```bash
-uv run python examples/reproduce_paper.py --trials 50 --noise 0.5 --poses 10 12
+uv run python examples/reproduce_paper.py \
+  --trials 3 --validation-poses 50 --seed 20262026 \
+  --noise 0.1 0.5 --poses 8 10 --output-dir results/figure34-check
 ```
+
+Use `--paper-dir PATH` to generate the figures and copy `Figure3.pdf` and
+`Figure4.pdf` into `PATH`. The complete CLI also supports
+`--noise-type uniform`; Gaussian is the default. Figure files retain the canonical full-grid
+layout, so a subset run leaves uncomputed grid locations empty.
 
 ## Running Tests
 

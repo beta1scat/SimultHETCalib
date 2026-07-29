@@ -17,6 +17,7 @@ from typing import List, Optional, Tuple
 
 import numpy as np
 import numpy.linalg as la
+from scipy.linalg import expm
 from scipy.spatial.transform import Rotation
 
 
@@ -89,43 +90,32 @@ def translation_to_SE3(x: float, y: float, z: float) -> np.ndarray:
 # ============================================================================
 
 
-def gaussian_noise_SE3(sigma_rot: float = 0.5, sigma_trans: float = 0.5) -> np.ndarray:
-    """Generate a small random SE(3) perturbation with Gaussian-distributed
-    rotation and translation noise.
+def gaussian_noise_SE3(
+    sigma_rot: float = 0.5,
+    sigma_trans: float = 0.5,
+    rng: Optional[np.random.Generator] = None,
+) -> np.ndarray:
+    """Generate a right-multiplicative Lie-algebra Gaussian perturbation.
 
     Args:
         sigma_rot:   Standard deviation of rotation noise (degrees).
         sigma_trans: Standard deviation of translation noise (mm).
+        rng: Optional NumPy random generator for deterministic sampling.
 
     Returns:
         4x4 noise transformation matrix.
     """
-    a = random.gauss(0.0, sigma_rot) * pi / 180.0
-    b = random.gauss(0.0, sigma_rot) * pi / 180.0
-    g = random.gauss(0.0, sigma_rot) * pi / 180.0
-
-    Rx = np.array(
-        [[1, 0, 0, 0], [0, cos(a), -sin(a), 0], [0, sin(a), cos(a), 0], [0, 0, 0, 1]],
-        dtype=np.float64,
-    )
-    Ry = np.array(
-        [[cos(b), 0, sin(b), 0], [0, 1, 0, 0], [-sin(b), 0, cos(b), 0], [0, 0, 0, 1]],
-        dtype=np.float64,
-    )
-    Rz = np.array(
-        [[cos(g), -sin(g), 0, 0], [sin(g), cos(g), 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]],
-        dtype=np.float64,
-    )
-    Trans = np.array(
-        [
-            [1, 0, 0, random.gauss(0.0, sigma_trans)],
-            [0, 1, 0, random.gauss(0.0, sigma_trans)],
-            [0, 0, 1, random.gauss(0.0, sigma_trans)],
-            [0, 0, 0, 1],
-        ],
-        dtype=np.float64,
-    )
-    return Trans @ Rx @ Ry @ Rz
+    if rng is None:
+        rho = np.array([random.gauss(0.0, sigma_trans) for _ in range(3)])
+        phi = np.array([random.gauss(0.0, sigma_rot) for _ in range(3)])
+    else:
+        rho = rng.normal(0.0, sigma_trans, size=3)
+        phi = rng.normal(0.0, sigma_rot, size=3)
+    xi = np.concatenate([rho, np.deg2rad(phi)])
+    xi_hat = np.zeros((4, 4))
+    xi_hat[:3, :3] = skew_symmetric(xi[3:])
+    xi_hat[:3, 3] = xi[:3]
+    return expm(xi_hat)
 
 
 def uniform_noise_SE3(range_rot: float = 0.5, range_trans: float = 0.5) -> np.ndarray:
@@ -227,6 +217,9 @@ def generate_synthetic_data(
         np.random.seed(seed)
 
     noise_fn = gaussian_noise_SE3 if noise_type == "gaussian" else uniform_noise_SE3
+    noise_rngs = np.random.SeedSequence(seed).spawn(2) if noise_type == "gaussian" else None
+    robot_rng = np.random.default_rng(noise_rngs[0]) if noise_rngs is not None else None
+    visual_rng = np.random.default_rng(noise_rngs[1]) if noise_rngs is not None else None
 
     T_BF_list = []
     T_CO_list = []
@@ -247,8 +240,12 @@ def generate_synthetic_data(
         T_CO_gt = la.inv(T_BC_gt) @ T_BT_gt
 
         # Add noise
-        T_BF = T_BF_gt @ noise_fn(noise_rot, noise_trans)
-        T_CO = T_CO_gt @ noise_fn(noise_rot, noise_trans)
+        if noise_type == "gaussian":
+            T_BF = T_BF_gt @ noise_fn(noise_rot, noise_trans, rng=robot_rng)
+            T_CO = T_CO_gt @ noise_fn(noise_rot, noise_trans, rng=visual_rng)
+        else:
+            T_BF = T_BF_gt @ noise_fn(noise_rot, noise_trans)
+            T_CO = T_CO_gt @ noise_fn(noise_rot, noise_trans)
 
         T_BF_list.append(T_BF)
         T_CO_list.append(T_CO)

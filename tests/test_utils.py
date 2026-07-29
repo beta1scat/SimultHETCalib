@@ -6,6 +6,7 @@ import math
 import numpy as np
 import numpy.linalg as la
 import pytest
+from scipy.linalg import expm
 
 from simulthetcalib.utils import (
     euler_to_SE3,
@@ -93,6 +94,25 @@ class TestNoiseGeneration:
             N = gaussian_noise_SE3(0.01, 0.01)
             np.testing.assert_allclose(N, np.eye(4), atol=0.05)
 
+    def test_gaussian_noise_uses_seeded_lie_algebra_sample(self):
+        rng = np.random.default_rng(123)
+        N = gaussian_noise_SE3(sigma_rot=2.0, sigma_trans=3.0, rng=rng)
+
+        expected_rng = np.random.default_rng(123)
+        xi = np.concatenate([
+            expected_rng.normal(0.0, 3.0, size=3),
+            np.deg2rad(expected_rng.normal(0.0, 2.0, size=3)),
+        ])
+        xi_hat = np.zeros((4, 4))
+        xi_hat[:3, :3] = skew_symmetric(xi[3:])
+        xi_hat[:3, 3] = xi[:3]
+        np.testing.assert_allclose(N, expm(xi_hat), atol=1e-14)
+
+    def test_gaussian_noise_rng_is_reproducible(self):
+        first = gaussian_noise_SE3(rng=np.random.default_rng(99))
+        second = gaussian_noise_SE3(rng=np.random.default_rng(99))
+        np.testing.assert_array_equal(first, second)
+
 
 class TestSyntheticDataGeneration:
     """Tests for generate_synthetic_data."""
@@ -125,8 +145,25 @@ class TestSyntheticDataGeneration:
         T_BC = euler_to_SE3(180, 0, 0, 500, 500, 500)
         d1 = generate_synthetic_data(T_FT, T_BC, num_poses=5, seed=99)
         d2 = generate_synthetic_data(T_FT, T_BC, num_poses=5, seed=99)
-        for a, b in zip(d1.T_BF_list, d2.T_BF_list):
+        for a, b in zip(
+            d1.T_BF_list + d1.T_CO_list,
+            d2.T_BF_list + d2.T_CO_list,
+        ):
             np.testing.assert_array_equal(a, b)
+
+    def test_robot_and_visual_noise_use_independent_rngs(self, monkeypatch):
+        rngs = []
+
+        def record_noise(sigma_rot, sigma_trans, rng=None):
+            rngs.append(rng)
+            return np.eye(4)
+
+        monkeypatch.setattr("simulthetcalib.utils.gaussian_noise_SE3", record_noise)
+        generate_synthetic_data(np.eye(4), np.eye(4), num_poses=2, seed=42)
+
+        assert rngs[0] is rngs[2]
+        assert rngs[1] is rngs[3]
+        assert rngs[0] is not rngs[1]
 
 
 class TestErrorMetrics:

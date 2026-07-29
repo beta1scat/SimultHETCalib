@@ -11,6 +11,7 @@ from simulthetcalib.core import (
     CalibrationResult,
     _build_coefficient_matrix,
     _build_error_vector,
+    _matrix_diagnostics,
     _project_se3,
     _project_so3,
     _se3_exp,
@@ -144,10 +145,23 @@ class TestSimultaneousCalibration:
 
     def test_input_validation_too_few_poses(self):
         """Should raise ValueError if fewer than 3 poses."""
-        T1 = [np.eye(4)]
-        T2 = [np.eye(4)]
+        T1 = [np.eye(4)] * 2
+        T2 = [np.eye(4)] * 2
         with pytest.raises(ValueError, match="At least 3"):
             simultaneous_calibration(T1, T2)
+
+    def test_result_reports_algebraic_diagnostics(self):
+        T_FT_gt = euler_to_SE3(0, 0, 0, 10, 10, 10)
+        T_BC_gt = euler_to_SE3(180, 0, 0, 500, 500, 500)
+        data = generate_synthetic_data(
+            T_FT_gt, T_BC_gt, num_poses=3, noise_rot=0.0, noise_trans=0.0, seed=7
+        )
+
+        result = simultaneous_calibration(data.T_BF_list, data.T_CO_list)
+
+        assert 0 <= result.rank <= 24
+        assert result.condition_number > 0.0
+        assert "rank" in result.message
 
     def test_more_poses_improves_accuracy(self):
         """More calibration poses should generally give better results."""
@@ -209,6 +223,11 @@ class TestInternalFunctions:
         T_CO = euler_to_SE3(10, 20, 30, 50, 60, 70)
         M = _build_coefficient_matrix(T_BF, T_CO)
         assert M.shape == (12, 24)
+
+    def test_rank_diagnostics_handle_rank_deficiency(self):
+        rank, condition = _matrix_diagnostics(np.zeros((36, 24)))
+        assert rank == 0
+        assert np.isinf(condition)
 
     def test_error_vector_shape(self):
         T_BF = euler_to_SE3(90, 45, 30, 300, 400, 200)

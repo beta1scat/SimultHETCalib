@@ -18,6 +18,8 @@ class CalibrationResult:
     residual: float
     success: bool
     message: str
+    rank: int = 0
+    condition_number: float = float("inf")
 
 
 def simultaneous_calibration(
@@ -72,6 +74,7 @@ def simultaneous_calibration(
 
     M = np.vstack(M_blocks)
     C = np.concatenate(C_blocks)
+    rank, condition_number = _matrix_diagnostics(M)
     algebraic = scipy.optimize.least_squares(
         _residual_function,
         np.zeros(24),
@@ -100,7 +103,8 @@ def simultaneous_calibration(
     T_BC_cal = _se3_exp(refinement.x[6:]) @ T_BC_projected
     success = bool(algebraic.success and refinement.success)
     message = (
-        f"Algebraic initialization: {algebraic.message}; "
+        f"Algebraic initialization (rank {rank}/{M.shape[1]}, "
+        f"condition {condition_number:.6g}): {algebraic.message}; "
         f"SE(3) refinement: {refinement.message}"
     )
 
@@ -110,6 +114,8 @@ def simultaneous_calibration(
         residual=float(la.norm(refinement.fun)),
         success=success,
         message=message,
+        rank=rank,
+        condition_number=condition_number,
     )
 
 
@@ -123,6 +129,23 @@ def _build_coefficient_matrix(T_BF: np.ndarray, T_CO: np.ndarray) -> np.ndarray:
             row[12 + row_index * 4 : 12 + row_index * 4 + 4] = -T_CO[:, column_index]
             rows.append(row)
     return np.asarray(rows)
+
+
+def _matrix_diagnostics(matrix: np.ndarray) -> tuple[int, float]:
+    """Return numerical column rank and 2-norm condition number."""
+    try:
+        singular_values = la.svd(matrix, compute_uv=False)
+    except la.LinAlgError:
+        return 0, float("inf")
+    if singular_values.size == 0 or not np.all(np.isfinite(singular_values)):
+        return 0, float("inf")
+
+    largest = float(singular_values[0])
+    tolerance = np.finfo(singular_values.dtype).eps * max(matrix.shape) * largest
+    rank = int(np.count_nonzero(singular_values > tolerance))
+    if rank < matrix.shape[1] or singular_values[-1] <= tolerance:
+        return rank, float("inf")
+    return rank, largest / float(singular_values[-1])
 
 
 def _build_error_vector(

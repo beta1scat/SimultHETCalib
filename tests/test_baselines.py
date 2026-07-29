@@ -50,6 +50,11 @@ class TestQuaternionUtilities:
             q = _rotation_matrix_to_quaternion(T[:3, :3])
             assert la.norm(q) == pytest.approx(1.0, abs=1e-10)
 
+    def test_quaternion_uses_nonnegative_scalar_branch(self):
+        T = euler_to_SE3(200, 0, 0, 0, 0, 0)
+        q = _rotation_matrix_to_quaternion(T[:3, :3])
+        assert q[0] >= 0.0
+
     def test_quaternion_multiply_identity(self):
         """Multiplying by identity quaternion should be a no-op."""
         q_id = np.array([1, 0, 0, 0])
@@ -100,6 +105,29 @@ class TestDaniilidisHandEye:
         T2 = [np.eye(4)] * 2
         with pytest.raises(AssertionError):
             daniilidis_hand_eye_calibration(T1, T2)
+
+    def test_quaternion_sign_regression(self):
+        """Equivalent A/B quaternions must not select opposite signs."""
+        T_FT_gt = euler_to_SE3(0, 0, 0, 10, 10, 10)
+        T_BC_gt = euler_to_SE3(180, 0, 0, 500, 500, 500)
+        seed = int(
+            np.random.SeedSequence([20262026, 10000, 6, 92, 0])
+            .generate_state(1, dtype=np.uint32)[0]
+        )
+        data = generate_synthetic_data(
+            T_FT_gt,
+            T_BC_gt,
+            num_poses=6,
+            noise_type="gaussian",
+            noise_rot=0.01,
+            noise_trans=0.01,
+            seed=seed,
+        )
+
+        estimate = daniilidis_hand_eye_calibration(data.T_BF_list, data.T_CO_list)
+
+        assert compute_rotation_error(T_BC_gt, estimate) < 0.1
+        assert compute_translation_error(T_BC_gt, estimate) < 1.0
 
 
 class TestFourPointTCP:

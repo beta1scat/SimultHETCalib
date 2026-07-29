@@ -1,0 +1,127 @@
+{
+  "schema_version": 1,
+  "created_utc": "2026-07-27T12:03:22.459625+00:00",
+  "experiment": "Paper Figures 3 and 4 Monte Carlo reproduction",
+  "configuration": {
+    "noise_levels": [
+      0.01,
+      0.1,
+      0.5
+    ],
+    "poses": [
+      6,
+      8,
+      10,
+      12
+    ],
+    "trials": 100,
+    "validation_poses": 1000,
+    "master_seed": 20262026,
+    "noise_type": "gaussian"
+  },
+  "ground_truth": {
+    "T_BC": [
+      [
+        1.0,
+        0.0,
+        0.0,
+        500.0
+      ],
+      [
+        0.0,
+        -1.0,
+        -1.2246467991473532e-16,
+        500.0
+      ],
+      [
+        0.0,
+        1.2246467991473532e-16,
+        -1.0,
+        500.0
+      ],
+      [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    ],
+    "T_FT": [
+      [
+        1.0,
+        0.0,
+        0.0,
+        10.0
+      ],
+      [
+        0.0,
+        1.0,
+        0.0,
+        10.0
+      ],
+      [
+        0.0,
+        0.0,
+        1.0,
+        10.0
+      ],
+      [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    ],
+    "T_BT_tcp": [
+      [
+        1.0,
+        0.0,
+        0.0,
+        200.0
+      ],
+      [
+        0.0,
+        -1.0,
+        -1.2246467991473532e-16,
+        200.0
+      ],
+      [
+        0.0,
+        1.2246467991473532e-16,
+        -1.0,
+        200.0
+      ],
+      [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    ]
+  },
+  "methods": {
+    "proposed": "simultaneous_calibration",
+    "baseline": "Daniilidis hand-eye plus four-point TCP"
+  },
+  "policy": {
+    "fixed_attempts": true,
+    "replace_failures": false,
+    "metric_rejection": false,
+    "plot_filtering": false,
+    "seed_derivation": "SeedSequence(master_seed, noise*1e6, poses, zero-based attempt, stream)"
+  },
+  "files": {
+    "trial_records.csv": "One row per configuration, attempt, and method; loop metrics are held-out-pair means.",
+    "summary.csv": "Descriptive statistics over finite successful attempt metrics.",
+    "failures.csv": "One row per failed method attempt.",
+    "metrics.npz": "Typed attempt metrics and every held-out pair metric, joined by noise/poses/attempt/method.",
+    "Figure3.pdf/png": "Canonical 3x3 calibration-error figure when figure saving is requested.",
+    "Figure4.pdf/png": "Canonical 3x2 held-out loop-closure figure when figure saving is requested."
+  },
+  "counts": {
+    "method_attempts": 2400,
+    "successful_method_attempts": 2400,
+    "failed_method_attempts": 0,
+    "held_out_pair_records": 2400000
+  }
+}

@@ -67,7 +67,12 @@ def _rotation_matrix_to_quaternion(R: np.ndarray) -> np.ndarray:
         z = 0.25 * s
 
     q = np.array([w, x, y, z])
-    return q / la.norm(q)
+    q = q / la.norm(q)
+    # Similar A/B relative rotations must use the same branch of the
+    # quaternion double cover. Opposite signs corrupt the linear constraints.
+    if q[0] < 0:
+        q = -q
+    return q
 
 
 def _quaternion_to_rotation_matrix(q: np.ndarray) -> np.ndarray:

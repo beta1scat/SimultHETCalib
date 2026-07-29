@@ -1,371 +1,475 @@
 #!/usr/bin/env python3
-"""
-Reproduce Paper Results
-========================
-
-Full Monte Carlo reproduction of the simulation experiments from the paper.
-
-This script runs 100 independent Monte Carlo trials for each combination
-of noise level and number of calibration poses, comparing:
-  - Proposed method: Algebraic initialization with SE(3) refinement
-  - Baseline: Daniilidis hand-eye + Four-point TCP (decoupled)
-
-Results are printed as tables and optionally saved as publication-quality
-violin plots matching Figures 3 and 4 of the paper.
-
-Usage:
-    python examples/reproduce_paper.py
-    python examples/reproduce_paper.py --save-figures
-    python examples/reproduce_paper.py --trials 50 --noise 0.5 --poses 10
-
-Warning:
-    Running the full reproduction (3 noise levels x 4 pose counts x 100 trials)
-    takes several minutes. Use --quick for a faster sanity check.
-"""
+"""Reproduce the Monte Carlo experiments behind paper Figures 3 and 4."""
 
 import argparse
+import csv
+import json
 import random
+import shutil
 import sys
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import numpy as np
-import numpy.linalg as la
 
 from simulthetcalib import (
+    compute_rotation_error,
+    compute_translation_error,
     euler_to_SE3,
     generate_synthetic_data,
     simultaneous_calibration,
-    compute_rotation_error,
-    compute_translation_error,
-)
-from simulthetcalib.utils import (
-    compute_grasp_error,
-    generate_tool_calibration_poses,
-    get_pairwise_combinations,
 )
 from simulthetcalib.baselines import (
     daniilidis_hand_eye_calibration,
     four_point_tcp_calibration,
 )
+from simulthetcalib.utils import compute_grasp_error, generate_tool_calibration_poses
 
 
-# Ground truth (same as paper)
+DEFAULT_NOISE = [0.01, 0.1, 0.5]
+DEFAULT_POSES = [6, 8, 10, 12]
+DEFAULT_TRIALS = 100
+DEFAULT_VALIDATION_POSES = 1000
+DEFAULT_SEED = 20262026
+METHODS = ("proposed", "baseline")
+METRICS = (
+    "bc_rotation_deg",
+    "bc_translation_mm",
+    "ft_translation_mm",
+    "loop_rotation_deg",
+    "loop_translation_mm",
+)
+
 T_FT_GT = euler_to_SE3(0, 0, 0, 10, 10, 10)
 T_BC_GT = euler_to_SE3(180, 0, 0, 500, 500, 500)
-T_BT_GT = euler_to_SE3(180, 0, 0, 200, 200, 200)  # for four-point TCP
+T_BT_GT = euler_to_SE3(180, 0, 0, 200, 200, 200)
 
 
-def run_single_trial(
-    noise_level: float,
-    num_poses: int,
-    noise_type: str = "uniform",
-):
-    """Run a single Monte Carlo trial comparing both methods.
+def _derived_seed(master_seed: int, noise: float, poses: int, attempt: int, stream: int) -> int:
+    """Derive stable independent random streams, including for subset runs."""
+    noise_code = int(round(noise * 1_000_000))
+    sequence = np.random.SeedSequence([master_seed, noise_code, poses, attempt, stream])
+    return int(sequence.generate_state(1, dtype=np.uint32)[0])
 
-    Returns a dict of error metrics, or None if the trial was invalid
-    (i.e., one of the methods produced an outlier result).
-    """
-    # Generate simultaneous calibration data
-    data = generate_synthetic_data(
-        T_FT_gt=T_FT_GT,
-        T_BC_gt=T_BC_GT,
-        num_poses=num_poses,
-        noise_type=noise_type,
-        noise_rot=noise_level,
-        noise_trans=noise_level,
-    )
 
-    # --- Proposed method ---
-    try:
-        result = simultaneous_calibration(data.T_BF_list, data.T_CO_list)
-        T_BC_ours = result.T_BC
-        T_FT_ours = result.T_FT
-    except Exception:
-        return None
+def _finite_transform(*transforms: np.ndarray) -> bool:
+    return all(np.asarray(transform).shape == (4, 4) and np.isfinite(transform).all() for transform in transforms)
 
-    # --- Baseline: Daniilidis hand-eye ---
-    try:
-        T_BC_baseline = daniilidis_hand_eye_calibration(data.T_BF_list, data.T_CO_list)
-    except Exception:
-        return None
 
-    # --- Baseline: Four-point TCP ---
-    try:
-        T_BF_tool_list = generate_tool_calibration_poses(
-            T_BT_GT,
-            T_FT_GT,
-            num_poses=4,
-            noise_type=noise_type,
-            noise_rot=noise_level,
-            noise_trans=noise_level,
-        )
-        T_FT_baseline = four_point_tcp_calibration(T_BF_tool_list)
-    except Exception:
-        return None
-
-    # --- Calibration errors (vs ground truth) ---
-    r_BC_ours = compute_rotation_error(T_BC_GT, T_BC_ours)
-    t_BC_ours = compute_translation_error(T_BC_GT, T_BC_ours)
-    r_BC_base = compute_rotation_error(T_BC_GT, T_BC_baseline)
-    t_BC_base = compute_translation_error(T_BC_GT, T_BC_baseline)
-    t_FT_ours = compute_translation_error(T_FT_GT, T_FT_ours)
-    t_FT_base = compute_translation_error(T_FT_GT, T_FT_baseline)
-
-    # Outlier rejection (same thresholds as original code)
-    if t_BC_ours > 2 or t_FT_ours > 2:
-        return None
-    if t_BC_base > 5:
-        return None
-    if t_FT_base > 2:
-        return None
-
-    # --- Held-out loop-closure consistency ---
-    # Generate 1000 validation pose pairs
-    valid_data = generate_synthetic_data(
-        T_FT_gt=T_FT_GT,
-        T_BC_gt=T_BC_GT,
-        num_poses=1000,
-        noise_type=noise_type,
-        noise_rot=noise_level,
-        noise_trans=noise_level,
-    )
-
-    r_C_ours_list = []
-    t_C_ours_list = []
-    r_C_base_list = []
-    t_C_base_list = []
-
-    for T_BF_v, T_CO_v in zip(valid_data.T_BF_list, valid_data.T_CO_list):
-        r_c_o, t_c_o = compute_grasp_error(T_BF_v, T_FT_ours, T_BC_ours, T_CO_v)
-        r_c_b, t_c_b = compute_grasp_error(T_BF_v, T_FT_baseline, T_BC_baseline, T_CO_v)
-        r_C_ours_list.append(r_c_o)
-        t_C_ours_list.append(t_c_o)
-        r_C_base_list.append(r_c_b)
-        t_C_base_list.append(t_c_b)
-
+def _failure(noise, poses, attempt, method, stage, error):
     return {
-        "r_BC_ours": r_BC_ours,
-        "t_BC_ours": t_BC_ours,
-        "r_BC_baseline": r_BC_base,
-        "t_BC_baseline": t_BC_base,
-        "t_FT_ours": t_FT_ours,
-        "t_FT_baseline": t_FT_base,
-        "r_C_ours": np.mean(r_C_ours_list),
-        "t_C_ours": np.mean(t_C_ours_list),
-        "r_C_baseline": np.mean(r_C_base_list),
-        "t_C_baseline": np.mean(t_C_base_list),
+        "noise": noise,
+        "poses": poses,
+        "attempt": attempt,
+        "method": method,
+        "stage": stage,
+        "error_type": type(error).__name__,
+        "message": str(error).replace("\n", " "),
     }
 
 
-def run_monte_carlo(noise_levels, num_poses_list, num_trials=100, noise_type="uniform"):
-    """Run the full Monte Carlo comparison.
+def _fit_proposed(data):
+    result = simultaneous_calibration(data.T_BF_list, data.T_CO_list)
+    if not result.success:
+        raise RuntimeError(result.message)
+    if not _finite_transform(result.T_BC, result.T_FT):
+        raise FloatingPointError("solver returned a non-finite transform")
+    return result.T_BC, result.T_FT
 
-    Returns a dict keyed by (noise_level, num_poses) with arrays of results.
+
+def _fit_baseline(data, noise, noise_type, seed):
+    T_BC = daniilidis_hand_eye_calibration(data.T_BF_list, data.T_CO_list)
+    random.seed(seed)
+    np.random.seed(seed)
+    tool_poses = generate_tool_calibration_poses(
+        T_BT_GT,
+        T_FT_GT,
+        num_poses=4,
+        noise_type=noise_type,
+        noise_rot=noise,
+        noise_trans=noise,
+    )
+    T_FT = four_point_tcp_calibration(tool_poses)
+    if not _finite_transform(T_BC, T_FT):
+        raise FloatingPointError("baseline returned a non-finite transform")
+    return T_BC, T_FT
+
+
+def _evaluate(T_BC, T_FT, validation_data):
+    rotation = np.empty(len(validation_data.T_BF_list), dtype=float)
+    translation = np.empty(len(validation_data.T_BF_list), dtype=float)
+    for index, (T_BF, T_CO) in enumerate(zip(validation_data.T_BF_list, validation_data.T_CO_list)):
+        rotation[index], translation[index] = compute_grasp_error(T_BF, T_FT, T_BC, T_CO)
+
+    calibration = {
+        "bc_rotation_deg": compute_rotation_error(T_BC_GT, T_BC),
+        "bc_translation_mm": compute_translation_error(T_BC_GT, T_BC),
+        "ft_translation_mm": compute_translation_error(T_FT_GT, T_FT),
+        "loop_rotation_deg": float(np.mean(rotation)),
+        "loop_translation_mm": float(np.mean(translation)),
+    }
+    if not np.isfinite(list(calibration.values())).all() or not np.isfinite(rotation).all() or not np.isfinite(translation).all():
+        raise FloatingPointError("evaluation produced a non-finite metric")
+    return calibration, rotation, translation
+
+
+def run_monte_carlo(
+    noise_levels,
+    num_poses_list,
+    num_trials=DEFAULT_TRIALS,
+    validation_poses=DEFAULT_VALIDATION_POSES,
+    master_seed=DEFAULT_SEED,
+    noise_type="gaussian",
+):
+    """Run exactly ``num_trials`` attempts for every configuration.
+
+    Failed methods are recorded independently and are never replaced. No
+    metric-based rejection is performed.
     """
-    results = {}
+    grid = {
+        (noise, poses): {f"{metric}_{method}": [] for metric in METRICS for method in METHODS}
+        for noise in noise_levels
+        for poses in num_poses_list
+    }
+    trial_records = []
+    failures = []
+    raw_metrics = []
 
     for noise in noise_levels:
-        for n_poses in num_poses_list:
-            key = (noise, n_poses)
-            metric_keys = [
-                "r_BC_ours",
-                "t_BC_ours",
-                "r_BC_baseline",
-                "t_BC_baseline",
-                "t_FT_ours",
-                "t_FT_baseline",
-                "r_C_ours",
-                "t_C_ours",
-                "r_C_baseline",
-                "t_C_baseline",
-            ]
-            collected = {k: [] for k in metric_keys}
+        for poses in num_poses_list:
+            started = time.time()
+            print(f"  sigma={noise:g}, poses={poses}: ", end="", flush=True)
+            for attempt in range(num_trials):
+                data = generate_synthetic_data(
+                    T_FT_GT,
+                    T_BC_GT,
+                    num_poses=poses,
+                    noise_type=noise_type,
+                    noise_rot=noise,
+                    noise_trans=noise,
+                    seed=_derived_seed(master_seed, noise, poses, attempt, 0),
+                )
+                validation = generate_synthetic_data(
+                    T_FT_GT,
+                    T_BC_GT,
+                    num_poses=validation_poses,
+                    noise_type=noise_type,
+                    noise_rot=noise,
+                    noise_trans=noise,
+                    seed=_derived_seed(master_seed, noise, poses, attempt, 1),
+                )
 
-            success_count = 0
-            total_attempts = 0
+                for method in METHODS:
+                    try:
+                        if method == "proposed":
+                            T_BC, T_FT = _fit_proposed(data)
+                        else:
+                            T_BC, T_FT = _fit_baseline(
+                                data,
+                                noise,
+                                noise_type,
+                                _derived_seed(master_seed, noise, poses, attempt, 2),
+                            )
+                        values, loop_rotation, loop_translation = _evaluate(T_BC, T_FT, validation)
+                    except Exception as error:
+                        failure = _failure(noise, poses, attempt, method, "fit_or_evaluate", error)
+                        failures.append(failure)
+                        trial_records.append({
+                            "noise": noise,
+                            "poses": poses,
+                            "attempt": attempt,
+                            "method": method,
+                            "status": "failure",
+                            **{metric: "" for metric in METRICS},
+                        })
+                        continue
 
-            print(f"\n  sigma={noise}, poses={n_poses}: ", end="", flush=True)
-            t0 = time.time()
+                    trial_records.append({
+                        "noise": noise,
+                        "poses": poses,
+                        "attempt": attempt,
+                        "method": method,
+                        "status": "success",
+                        **values,
+                    })
+                    for metric, value in values.items():
+                        grid[(noise, poses)][f"{metric}_{method}"].append(value)
+                    raw_metrics.append({
+                        "noise": noise,
+                        "poses": poses,
+                        "attempt": attempt,
+                        "method": method,
+                        "loop_rotation_deg": loop_rotation,
+                        "loop_translation_mm": loop_translation,
+                    })
 
-            while success_count < num_trials:
-                total_attempts += 1
-                trial = run_single_trial(noise, n_poses, noise_type)
+                if (attempt + 1) % 10 == 0:
+                    print(f"{attempt + 1}.", end="", flush=True)
+            elapsed = time.time() - started
+            success_counts = {
+                method: sum(
+                    record["status"] == "success"
+                    and record["noise"] == noise
+                    and record["poses"] == poses
+                    and record["method"] == method
+                    for record in trial_records
+                )
+                for method in METHODS
+            }
+            print(f" done ({elapsed:.1f}s; proposed={success_counts['proposed']}, baseline={success_counts['baseline']})")
 
-                if trial is not None:
-                    for k in metric_keys:
-                        collected[k].append(trial[k])
-                    success_count += 1
+    for values in grid.values():
+        for key in values:
+            values[key] = np.asarray(values[key], dtype=float)
+    return {
+        "results": grid,
+        "trial_records": trial_records,
+        "failures": failures,
+        "raw_metrics": raw_metrics,
+    }
 
-                    if success_count % 10 == 0:
-                        print(f"{success_count}", end=".", flush=True)
 
-                if total_attempts > num_trials * 20:
-                    print(
-                        f" (stopped at {success_count}/{num_trials} after "
-                        f"{total_attempts} attempts)",
-                        end="",
-                    )
-                    break
+def _write_csv(path, rows, fieldnames):
+    with path.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=fieldnames)
+        writer.writeheader()
+        writer.writerows(rows)
 
-            elapsed = time.time() - t0
-            print(f" done ({elapsed:.1f}s, {total_attempts} attempts)")
 
-            results[key] = {k: np.array(v) for k, v in collected.items()}
+def _summaries(bundle, noise_levels, poses_list, trials):
+    rows = []
+    for noise in noise_levels:
+        for poses in poses_list:
+            for method in METHODS:
+                method_records = [
+                    row for row in bundle["trial_records"]
+                    if row["noise"] == noise and row["poses"] == poses and row["method"] == method
+                ]
+                successful = [row for row in method_records if row["status"] == "success"]
+                for metric in METRICS:
+                    values = np.asarray([row[metric] for row in successful], dtype=float)
+                    rows.append({
+                        "noise": noise,
+                        "poses": poses,
+                        "method": method,
+                        "metric": metric,
+                        "attempts": trials,
+                        "successes": len(successful),
+                        "failures": trials - len(successful),
+                        "count": len(values),
+                        "mean": float(np.mean(values)) if len(values) else "",
+                        "std": float(np.std(values)) if len(values) else "",
+                        "median": float(np.median(values)) if len(values) else "",
+                        "min": float(np.min(values)) if len(values) else "",
+                        "max": float(np.max(values)) if len(values) else "",
+                    })
+    return rows
 
+
+def save_outputs(bundle, output_dir, config):
+    """Save all aggregate and per-validation-pair values with metadata."""
+    output_dir.mkdir(parents=True, exist_ok=True)
+    trial_fields = ["noise", "poses", "attempt", "method", "status", *METRICS]
+    failure_fields = ["noise", "poses", "attempt", "method", "stage", "error_type", "message"]
+    summary_fields = [
+        "noise", "poses", "method", "metric", "attempts", "successes", "failures",
+        "count", "mean", "std", "median", "min", "max",
+    ]
+    summaries = _summaries(bundle, config["noise_levels"], config["poses"], config["trials"])
+    _write_csv(output_dir / "trial_records.csv", bundle["trial_records"], trial_fields)
+    _write_csv(output_dir / "summary.csv", summaries, summary_fields)
+    _write_csv(output_dir / "failures.csv", bundle["failures"], failure_fields)
+
+    successful = [row for row in bundle["trial_records"] if row["status"] == "success"]
+    raw = bundle["raw_metrics"]
+    validation_counts = [len(item["loop_rotation_deg"]) for item in raw]
+    np.savez_compressed(
+        output_dir / "metrics.npz",
+        trial_noise=np.asarray([row["noise"] for row in successful], dtype=float),
+        trial_poses=np.asarray([row["poses"] for row in successful], dtype=np.int32),
+        trial_attempt=np.asarray([row["attempt"] for row in successful], dtype=np.int32),
+        trial_method=np.asarray([row["method"] for row in successful], dtype="U8"),
+        **{f"trial_{metric}": np.asarray([row[metric] for row in successful], dtype=float) for metric in METRICS},
+        validation_noise=np.repeat(np.asarray([item["noise"] for item in raw], dtype=float), validation_counts),
+        validation_poses=np.repeat(np.asarray([item["poses"] for item in raw], dtype=np.int32), validation_counts),
+        validation_attempt=np.repeat(np.asarray([item["attempt"] for item in raw], dtype=np.int32), validation_counts),
+        validation_method=np.repeat(np.asarray([item["method"] for item in raw], dtype="U8"), validation_counts),
+        validation_pair=np.concatenate([np.arange(count, dtype=np.int32) for count in validation_counts]) if raw else np.array([], dtype=np.int32),
+        validation_loop_rotation_deg=np.concatenate([item["loop_rotation_deg"] for item in raw]) if raw else np.array([], dtype=float),
+        validation_loop_translation_mm=np.concatenate([item["loop_translation_mm"] for item in raw]) if raw else np.array([], dtype=float),
+    )
+
+    manifest = {
+        "schema_version": 1,
+        "created_utc": datetime.now(timezone.utc).isoformat(),
+        "experiment": "Paper Figures 3 and 4 Monte Carlo reproduction",
+        "configuration": config,
+        "ground_truth": {"T_BC": T_BC_GT.tolist(), "T_FT": T_FT_GT.tolist(), "T_BT_tcp": T_BT_GT.tolist()},
+        "methods": {
+            "proposed": "simultaneous_calibration",
+            "baseline": "Daniilidis hand-eye plus four-point TCP",
+        },
+        "policy": {
+            "fixed_attempts": True,
+            "replace_failures": False,
+            "metric_rejection": False,
+            "plot_filtering": False,
+            "seed_derivation": "SeedSequence(master_seed, noise*1e6, poses, zero-based attempt, stream)",
+        },
+        "files": {
+            "trial_records.csv": "One row per configuration, attempt, and method; loop metrics are held-out-pair means.",
+            "summary.csv": "Descriptive statistics over finite successful attempt metrics.",
+            "failures.csv": "One row per failed method attempt.",
+            "metrics.npz": "Typed attempt metrics and every held-out pair metric, joined by noise/poses/attempt/method.",
+            "Figure3.pdf/png": "Canonical 3x3 calibration-error figure when figure saving is requested.",
+            "Figure4.pdf/png": "Canonical 3x2 held-out loop-closure figure when figure saving is requested.",
+        },
+        "counts": {
+            "method_attempts": len(bundle["trial_records"]),
+            "successful_method_attempts": len(successful),
+            "failed_method_attempts": len(bundle["failures"]),
+            "held_out_pair_records": int(sum(validation_counts)),
+        },
+    }
+    with (output_dir / "manifest.json").open("w", encoding="utf-8") as handle:
+        json.dump(manifest, handle, indent=2)
+        handle.write("\n")
+
+
+def load_results(output_dir, noise_levels, poses_list):
+    """Load successful attempt metrics for figure-only regeneration."""
+    results = {
+        (noise, poses): {
+            f"{metric}_{method}": []
+            for metric in METRICS
+            for method in METHODS
+        }
+        for noise in noise_levels
+        for poses in poses_list
+    }
+    records_path = output_dir / "trial_records.csv"
+    if not records_path.exists():
+        raise FileNotFoundError(f"Missing saved trial data: {records_path}")
+
+    with records_path.open(newline="", encoding="utf-8") as handle:
+        for row in csv.DictReader(handle):
+            if row["status"] != "success":
+                continue
+            key = (float(row["noise"]), int(row["poses"]))
+            if key not in results:
+                continue
+            method = row["method"]
+            for metric in METRICS:
+                results[key][f"{metric}_{method}"].append(float(row[metric]))
+
+    for values in results.values():
+        for key in values:
+            values[key] = np.asarray(values[key], dtype=float)
     return results
 
 
-def print_results_table(results, noise_levels, num_poses_list):
-    """Print a summary table matching the paper's Table 1 format."""
-    print("\n" + "=" * 90)
-    print("Monte Carlo Results Summary")
-    print("=" * 90)
+def save_figures(results, output_dir, paper_dir=None):
+    """Render canonical Figure 3/4 files from in-memory or reloaded data."""
+    from simulthetcalib.visualization import (
+        plot_calibration_error_violin,
+        plot_grasp_error_violin,
+    )
+    import matplotlib.pyplot as plt
 
-    for n_poses in num_poses_list:
-        print(f"\n--- {n_poses} calibration poses ---")
-        header = f"{'Metric':<30}"
-        for nl in noise_levels:
-            header += f"  sigma={nl:<10}"
-        print(header)
-        print("-" * (30 + 14 * len(noise_levels)))
+    output_dir.mkdir(parents=True, exist_ok=True)
+    for name, plotter in (
+        ("Figure3", plot_calibration_error_violin),
+        ("Figure4", plot_grasp_error_violin),
+    ):
+        figure = plotter(results)
+        figure.savefig(output_dir / f"{name}.pdf", bbox_inches="tight")
+        figure.savefig(output_dir / f"{name}.png", dpi=300, bbox_inches="tight")
+        plt.close(figure)
 
-        metrics = [
-            ("r_BC", "R_BC error (deg)"),
-            ("t_BC", "t_BC error (mm)"),
-            ("t_FT", "t_FT error (mm)"),
-            ("r_C", "Loop rotation discrepancy (deg)"),
-            ("t_C", "Loop translation discrepancy (mm)"),
-        ]
+    if paper_dir:
+        paper_dir.mkdir(parents=True, exist_ok=True)
+        for name in ("Figure3.pdf", "Figure4.pdf"):
+            shutil.copy2(output_dir / name, paper_dir / name)
 
-        for key_prefix, label in metrics:
-            row = f"  {label:<28}"
-            for nl in noise_levels:
-                k = (nl, n_poses)
-                if k in results and len(results[k].get(f"{key_prefix}_ours", [])) > 0:
-                    ours = np.mean(results[k][f"{key_prefix}_ours"])
-                    base = np.mean(results[k][f"{key_prefix}_baseline"])
-                    row += f"  {ours:.3f}/{base:.3f}"
-                else:
-                    row += f"  {'N/A':>13}"
-            print(row)
 
-    print("=" * 90)
-    print("Format: Ours / Baseline")
+def print_results_table(bundle, noise_levels, poses_list):
+    print("\nFinite successful attempt means (proposed / baseline)")
+    for poses in poses_list:
+        print(f"\n{poses} calibration poses")
+        for metric in METRICS:
+            values = []
+            for noise in noise_levels:
+                cell = bundle["results"][(noise, poses)]
+                proposed = cell[f"{metric}_proposed"]
+                baseline = cell[f"{metric}_baseline"]
+                values.append(
+                    f"sigma={noise:g}: "
+                    f"{np.mean(proposed):.4g}/{np.mean(baseline):.4g} "
+                    f"(n={len(proposed)}/{len(baseline)})"
+                    if len(proposed) and len(baseline)
+                    else f"sigma={noise:g}: N/A (n={len(proposed)}/{len(baseline)})"
+                )
+            print(f"  {metric}: " + "; ".join(values))
+
+
+def _parser():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--trials", type=int, default=DEFAULT_TRIALS, help="Fixed attempts per configuration (default: 100)")
+    parser.add_argument("--validation-poses", type=int, default=DEFAULT_VALIDATION_POSES, help="Independent held-out pairs per attempt (default: 1000)")
+    parser.add_argument("--seed", type=int, default=DEFAULT_SEED, help="Master random seed (default: 20262026)")
+    parser.add_argument("--noise", type=float, nargs="+", default=DEFAULT_NOISE, help="Noise levels (default: 0.01 0.1 0.5)")
+    parser.add_argument("--poses", type=int, nargs="+", default=DEFAULT_POSES, help="Calibration pose counts (default: 6 8 10 12)")
+    parser.add_argument("--noise-type", choices=("gaussian", "uniform"), default="gaussian", help="Noise distribution (default: gaussian)")
+    parser.add_argument("--quick", action="store_true", help="Use 2 attempts, 20 held-out pairs, sigma=0.5, and 6 poses")
+    parser.add_argument("--save-figures", action="store_true", help="Save Figure3 and Figure4 as PDF and PNG")
+    parser.add_argument("--output-dir", type=Path, default=Path("results/figure34"), help="Output directory (default: results/figure34)")
+    parser.add_argument("--paper-dir", type=Path, help="Also copy Figure3.pdf and Figure4.pdf to this directory")
+    parser.add_argument("--plot-only", action="store_true", help="Regenerate figures from output-dir/trial_records.csv without rerunning experiments")
+    return parser
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Reproduce paper Monte Carlo results")
-    parser.add_argument(
-        "--trials",
-        type=int,
-        default=100,
-        help="Number of Monte Carlo trials per configuration (default: 100)",
-    )
-    parser.add_argument(
-        "--noise",
-        type=float,
-        nargs="*",
-        default=None,
-        help="Noise levels to test (default: 0.01 0.1 0.5)",
-    )
-    parser.add_argument(
-        "--poses",
-        type=int,
-        nargs="*",
-        default=None,
-        help="Number of poses to test (default: 6 8 10 12)",
-    )
-    parser.add_argument(
-        "--quick",
-        action="store_true",
-        help="Quick mode: 10 trials, sigma=0.5, 10 poses only",
-    )
-    parser.add_argument(
-        "--save-figures",
-        action="store_true",
-        help="Save publication-quality figures to figures/",
-    )
-    parser.add_argument(
-        "--noise-type",
-        default="uniform",
-        choices=["gaussian", "uniform"],
-        help="Noise distribution type (default: uniform)",
-    )
-
-    args = parser.parse_args()
-
-    print("=" * 70)
-    print("SimultHETCalib: Reproduce Paper Monte Carlo Results")
-    print("=" * 70)
-
+    args = _parser().parse_args()
+    if args.trials < 1 or args.validation_poses < 1 or any(poses < 3 for poses in args.poses):
+        raise SystemExit("trials and validation-poses must be positive; every pose count must be at least 3")
     if args.quick:
-        noise_levels = [0.5]
-        num_poses_list = [10]
-        num_trials = 10
-        print("\n[Quick mode] Running 10 trials with sigma=0.5 and 10 poses")
-    else:
-        noise_levels = args.noise if args.noise else [0.01, 0.1, 0.5]
-        num_poses_list = args.poses if args.poses else [6, 8, 10, 12]
-        num_trials = args.trials
+        args.trials, args.validation_poses, args.noise, args.poses = 2, 20, [0.5], [6]
 
-    print(f"\nConfiguration:")
-    print(f"  Noise levels:   {noise_levels}")
-    print(f"  Pose counts:    {num_poses_list}")
-    print(f"  Trials/config:  {num_trials}")
-    print(f"  Noise type:     {args.noise_type}")
-    print(
-        f"  Ground truth:   T_FT=euler(0,0,0,10,10,10), T_BC=euler(180,0,0,500,500,500)"
+    config = {
+        "noise_levels": args.noise,
+        "poses": args.poses,
+        "trials": args.trials,
+        "validation_poses": args.validation_poses,
+        "master_seed": args.seed,
+        "noise_type": args.noise_type,
+    }
+    print("Figure 3/4 reproduction")
+    print(json.dumps(config, indent=2))
+    started = time.time()
+    if args.plot_only:
+        results = load_results(args.output_dir, args.noise, args.poses)
+        save_figures(results, args.output_dir, args.paper_dir)
+        print(f"Regenerated figures from {args.output_dir} in {time.time() - started:.1f}s")
+        return
+
+    bundle = run_monte_carlo(
+        args.noise,
+        args.poses,
+        args.trials,
+        args.validation_poses,
+        args.seed,
+        args.noise_type,
     )
+    save_outputs(bundle, args.output_dir, config)
+    print_results_table(bundle, args.noise, args.poses)
 
-    print("\nRunning Monte Carlo comparison...")
-    t_start = time.time()
+    if args.save_figures or args.paper_dir:
+        save_figures(bundle["results"], args.output_dir, args.paper_dir)
 
-    results = run_monte_carlo(noise_levels, num_poses_list, num_trials, args.noise_type)
-
-    total_time = time.time() - t_start
-    print(f"\nTotal time: {total_time:.1f}s")
-
-    # Print results
-    print_results_table(results, noise_levels, num_poses_list)
-
-    # Save figures if requested
-    if args.save_figures:
-        try:
-            from simulthetcalib.visualization import (
-                plot_calibration_error_violin,
-                plot_grasp_error_violin,
-                print_comparison_table,
-            )
-
-            fig_dir = Path(__file__).resolve().parent.parent / "figures"
-            fig_dir.mkdir(exist_ok=True)
-
-            # Only generate violin plots if we have the full grid
-            if len(noise_levels) == 3 and len(num_poses_list) == 4:
-                print("\nGenerating publication-quality figures...")
-
-                fig1 = plot_calibration_error_violin(
-                    results, save_path=str(fig_dir / "fig3_calibration_error.pdf")
-                )
-                print(f"  Saved: figures/fig3_calibration_error.pdf")
-
-                fig2 = plot_grasp_error_violin(
-                    results, save_path=str(fig_dir / "fig4_grasp_error.pdf")
-                )
-                print(f"  Saved: figures/fig4_grasp_error.pdf")
-
-                print_comparison_table(results)
-            else:
-                print("\nSkipping violin plots (need full 3x4 grid for paper figures)")
-
-        except ImportError as e:
-            print(f"\nCould not generate figures: {e}")
-            print("Install matplotlib to generate publication figures.")
-
-    print("\nDone!")
+    print(f"Saved outputs to {args.output_dir} in {time.time() - started:.1f}s")
 
 
 if __name__ == "__main__":
