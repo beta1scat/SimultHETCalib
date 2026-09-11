@@ -264,8 +264,13 @@ def plot_grasp_target(
 def plot_grasp_error_boxplot(
     baseline_errors: List[float],
     ours_errors: List[float],
+    labels: Optional[List[str]] = None,
+    colors: Optional[List[str]] = None,
+    ylabel: str = "Grasp Error (mm)",
     save_path: Optional[str] = None,
     dpi: int = 300,
+    tick_font: Optional[object] = None,
+    label_font: Optional[object] = None,
 ) -> plt.Figure:
     """Generate a box plot comparing real-world grasping error distributions.
 
@@ -274,21 +279,35 @@ def plot_grasp_error_boxplot(
     Args:
         baseline_errors: List of grasping errors (mm) for baseline method.
         ours_errors:     List of grasping errors (mm) for proposed method.
+        labels:          Custom tick labels (default: ['Baseline', 'Ours']).
+        colors:          Box colors [baseline_color, ours_color] (default: ['#e74c3c', '#3498db']).
+        ylabel:          Y-axis label text.
         save_path:       Path to save the figure.
         dpi:             Resolution.
+        tick_font:       Optional FontProperties for tick labels.
+        label_font:      Optional FontProperties for axis labels.
 
     Returns:
         matplotlib Figure object.
     """
     fig, ax = plt.subplots(figsize=(6, 5))
 
-    methods = ["Baseline", "Ours"]
+    methods = ["Baseline", "Ours"] if labels is None else list(labels)
+    plot_colors = ["#e74c3c", "#3498db"] if colors is None else list(colors)
     bp_data = [baseline_errors, ours_errors]
-    colors = [COLOR_BASELINE, COLOR_OURS]
 
-    bp = ax.boxplot(bp_data, labels=methods, patch_artist=True, widths=0.35)
+    try:
+        bp = ax.boxplot(bp_data, tick_labels=methods, patch_artist=True, widths=0.35)
+    except TypeError:
+        bp = ax.boxplot(bp_data, labels=methods, patch_artist=True, widths=0.35)
 
-    for patch, color in zip(bp["boxes"], colors):
+    if tick_font is not None:
+        for label in ax.get_xticklabels():
+            label.set_fontproperties(tick_font)
+        for label in ax.get_yticklabels():
+            label.set_fontproperties(tick_font)
+
+    for patch, color in zip(bp["boxes"], plot_colors):
         patch.set_facecolor(color)
         patch.set_alpha(0.7)
     for whisker in bp["whiskers"]:
@@ -298,28 +317,47 @@ def plot_grasp_error_boxplot(
     for median in bp["medians"]:
         median.set(color="black", linewidth=2)
 
-    # Scatter individual data points
-    ax.scatter(
-        [1] * len(baseline_errors),
-        baseline_errors,
-        c=COLOR_BASELINE,
-        alpha=0.6,
-        s=50,
-        zorder=3,
-        edgecolors="darkblue",
+    # Scatter individual data points with horizontal offset for clear visibility
+    offsets_base = (
+        np.linspace(-0.06, 0.06, len(baseline_errors))
+        if len(baseline_errors) > 1
+        else np.array([0.0])
     )
-    ax.scatter(
-        [2] * len(ours_errors),
-        ours_errors,
-        c=COLOR_OURS,
-        alpha=0.6,
-        s=50,
-        zorder=3,
-        edgecolors="darkred",
+    offsets_ours = (
+        np.linspace(-0.06, 0.06, len(ours_errors))
+        if len(ours_errors) > 1
+        else np.array([0.0])
     )
 
-    ax.set_ylabel("Grasp Error (mm)", fontsize=12)
-    ax.set_ylim(0, max(max(baseline_errors), max(ours_errors)) * 1.3)
+    edge_base = "darkred" if plot_colors[0] == "#e74c3c" else "darkblue"
+    edge_ours = "darkblue" if plot_colors[1] == "#3498db" else "darkred"
+
+    ax.scatter(
+        1 + offsets_base,
+        baseline_errors,
+        c=plot_colors[0],
+        alpha=0.65,
+        s=50,
+        zorder=3,
+        edgecolors=edge_base,
+    )
+    ax.scatter(
+        2 + offsets_ours,
+        ours_errors,
+        c=plot_colors[1],
+        alpha=0.65,
+        s=50,
+        zorder=3,
+        edgecolors=edge_ours,
+    )
+
+    if label_font is not None:
+        ax.set_ylabel(ylabel, fontproperties=label_font)
+    else:
+        ax.set_ylabel(ylabel, fontsize=12)
+
+    max_val = max(max(baseline_errors), max(ours_errors)) if (baseline_errors and ours_errors) else 1.0
+    ax.set_ylim(0, max_val * 1.3)
 
     plt.tight_layout()
     if save_path:

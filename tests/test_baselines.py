@@ -9,6 +9,8 @@ import pytest
 from simulthetcalib.baselines import (
     daniilidis_hand_eye_calibration,
     four_point_tcp_calibration,
+    knowles_hand_eye_calibration,
+    knowles_hand_eye_calibration_with_outlier_rejection,
 )
 from simulthetcalib.baselines.daniilidis_hand_eye import (
     _rotation_matrix_to_quaternion,
@@ -174,3 +176,97 @@ class TestFourPointTCP:
         T1 = [np.eye(4)] * 2
         with pytest.raises(AssertionError):
             four_point_tcp_calibration(T1)
+
+
+class TestKnowlesHandEye:
+    """Tests for Knowles hand-eye calibration and outlier rejection."""
+
+    def test_noiseless_recovery(self):
+        """Should recover ground truth T_BC with zero noise."""
+        T_FT_gt = euler_to_SE3(0, 0, 0, 10, 10, 10)
+        T_BC_gt = euler_to_SE3(180, 0, 0, 500, 500, 500)
+
+        data = generate_synthetic_data(
+            T_FT_gt,
+            T_BC_gt,
+            num_poses=8,
+            noise_type="gaussian",
+            noise_rot=0.0,
+            noise_trans=0.0,
+            seed=42,
+        )
+
+        estimate = knowles_hand_eye_calibration(
+            data.T_BF_list, data.T_CO_list, T_FT=T_FT_gt, refine_lm=True
+        )
+
+        r_err = compute_rotation_error(T_BC_gt, estimate)
+        t_err = compute_translation_error(T_BC_gt, estimate)
+
+        assert r_err < 1e-4
+        assert t_err < 1e-3
+
+    def test_low_noise_recovery(self):
+        """Should accurately estimate T_BC under low noise."""
+        T_FT_gt = euler_to_SE3(0, 0, 0, 10, 10, 10)
+        T_BC_gt = euler_to_SE3(180, 0, 0, 500, 500, 500)
+
+        data = generate_synthetic_data(
+            T_FT_gt,
+            T_BC_gt,
+            num_poses=10,
+            noise_type="gaussian",
+            noise_rot=0.01,
+            noise_trans=0.01,
+            seed=123,
+        )
+
+        estimate = knowles_hand_eye_calibration(
+            data.T_BF_list, data.T_CO_list, T_FT=T_FT_gt, refine_lm=True
+        )
+
+        assert compute_rotation_error(T_BC_gt, estimate) < 0.2
+        assert compute_translation_error(T_BC_gt, estimate) < 1.0
+
+    def test_input_validation(self):
+        """Should raise ValueError on invalid inputs."""
+        T1 = [np.eye(4)] * 4
+        T2 = [np.eye(4)] * 3
+        with pytest.raises(ValueError, match="same length"):
+            knowles_hand_eye_calibration(T1, T2)
+
+        with pytest.raises(ValueError, match="At least 3"):
+            knowles_hand_eye_calibration([np.eye(4)] * 2, [np.eye(4)] * 2)
+
+    def test_outlier_rejection(self):
+        """Iterative pruning should identify and discard corrupted poses."""
+        T_FT_gt = euler_to_SE3(0, 0, 0, 10, 10, 10)
+        T_BC_gt = euler_to_SE3(180, 0, 0, 500, 500, 500)
+
+        data = generate_synthetic_data(
+            T_FT_gt,
+            T_BC_gt,
+            num_poses=14,
+            noise_type="gaussian",
+            noise_rot=0.01,
+            noise_trans=0.01,
+            seed=999,
+        )
+
+        # Inject massive translation outlier into pose 3 and 7
+        T_BF_corrupted = [T.copy() for T in data.T_BF_list]
+        T_BF_corrupted[3][:3, 3] += np.array([80.0, -90.0, 70.0])
+        T_BF_corrupted[7][:3, 3] += np.array([-100.0, 60.0, -80.0])
+
+        cleaned_T_BC, history, removed = knowles_hand_eye_calibration_with_outlier_rejection(
+            T_BF_corrupted,
+            data.T_CO_list,
+            T_FT=T_FT_gt,
+            max_iterations=5,
+            min_poses=8,
+        )
+
+        removed_indices = [r["original_index"] for r in removed]
+        assert 3 in removed_indices
+        assert 7 in removed_indices
+        assert compute_translation_error(T_BC_gt, cleaned_T_BC) < 3.0

@@ -27,3 +27,4 @@ Thumbs.db
 figures/*.png
 figures/*.pdf
 figures/*.svg
+results/

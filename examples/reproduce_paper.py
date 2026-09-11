@@ -34,6 +34,7 @@ DEFAULT_POSES = [6, 8, 10, 12]
 DEFAULT_TRIALS = 100
 DEFAULT_VALIDATION_POSES = 1000
 DEFAULT_SEED = 20262026
+FIGURE_DPI = 600
 METHODS = ("proposed", "baseline")
 METRICS = (
     "bc_rotation_deg",
@@ -373,7 +374,8 @@ def load_results(output_dir, noise_levels, poses_list):
 
 def save_figures(results, output_dir, paper_dir=None):
     """Render canonical Figure 3/4 files from in-memory or reloaded data."""
-    from simulthetcalib.visualization import (
+    # from simulthetcalib.visualization import (
+    from simulthetcalib.visualization_zh import (
         plot_calibration_error_violin,
         plot_grasp_error_violin,
     )
@@ -385,8 +387,12 @@ def save_figures(results, output_dir, paper_dir=None):
         ("Figure4", plot_grasp_error_violin),
     ):
         figure = plotter(results)
-        figure.savefig(output_dir / f"{name}.pdf", bbox_inches="tight")
-        figure.savefig(output_dir / f"{name}.png", dpi=300, bbox_inches="tight")
+        figure.savefig(
+            output_dir / f"{name}.pdf", dpi=FIGURE_DPI, bbox_inches="tight"
+        )
+        figure.savefig(
+            output_dir / f"{name}.png", dpi=FIGURE_DPI, bbox_inches="tight"
+        )
         plt.close(figure)
 
     if paper_dir:

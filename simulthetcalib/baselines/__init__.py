@@ -10,8 +10,16 @@ methods used as baselines in the paper:
 
 from simulthetcalib.baselines.daniilidis_hand_eye import daniilidis_hand_eye_calibration
 from simulthetcalib.baselines.four_point_tcp import four_point_tcp_calibration
+from simulthetcalib.baselines.knowles_hand_eye import (
+    evaluate_hand_eye_consistency,
+    knowles_hand_eye_calibration,
+    knowles_hand_eye_calibration_with_outlier_rejection,
+)
 
 __all__ = [
     "daniilidis_hand_eye_calibration",
     "four_point_tcp_calibration",
+    "knowles_hand_eye_calibration",
+    "knowles_hand_eye_calibration_with_outlier_rejection",
+    "evaluate_hand_eye_consistency",
 ]
