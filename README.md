@@ -31,18 +31,18 @@ T_BF @ T_FT = T_BC @ T_CO
 The final constrained objective is:
 
 ```
-minimize sum_i ||T_BF[i] @ T_FT - T_BC @ T_CO[i]||_F^2
+minimize sum_i (||rotation_difference[i]||_F^2 + ||translation_difference[i] / L_char||_2^2)
 ```
 
 The matrix difference is a chordal loop-closure residual in the ambient matrix space; it is not interpreted as a rigid transformation. Additive correction matrices are used only during algebraic initialization.
 
-## Results Reported in the Paper
+## Physical Results Reported in the Paper
 
-| Metric | Proposed Method | Baseline (Decoupled) | Improvement |
-|--------|:--------------:|:--------------------:|:-----------:|
-| Hand-eye translation error (sigma=0.5) | 0.09 mm | 2.8 mm | **~31x** |
-| ROS grasping error | 2.84 mm | 6.92 mm | **~59%** |
-| Real-world grasping error | 6.83 mm | 11.36 mm | **~40%** |
+The independent tabletop grasping trials have mean planar deviations of
+5.272 mm (proposed) and 10.682 mm (decoupled), a 50.6% reduction.
+The two methods used independent random placements at nearby tabletop locations.
+Software-document line lengths are measured in cm; their ratio converts to
+scene millimeters using the physical 20-mm reference edge.
 
 ## Installation
 
@@ -51,7 +51,7 @@ This project uses [uv](https://docs.astral.sh/uv/) for dependency management.
 ### From source (recommended)
 
 ```bash
-git clone https://github.com/SimultHETCalib/SimultHETCalib.git
+git clone https://github.com/beta1scat/SimultHETCalib.git
 cd SimultHETCalib
 uv sync
 ```
@@ -148,20 +148,23 @@ SimultHETCalib/
 ├── simulthetcalib/             # Main Python package
 │   ├── __init__.py             # Public API exports
 │   ├── core.py                 # Algebraic initialization and SE(3) refinement
-│   ├── utils.py                # Transformations, noise, synthetic data, metrics
-│   ├── visualization.py        # Publication-quality plots
+│   ├── utils.py                # Transformations, noise, synthetic data, cubic symmetry, metrics
+│   ├── visualization.py        # Publication-quality plots (4-method and 2-method)
 │   └── baselines/              # Baseline methods for comparison
 │       ├── __init__.py
 │       ├── daniilidis_hand_eye.py  # Dual-quaternion AX=XB solver
-│       └── four_point_tcp.py       # Four-point TCP calibration
+│       ├── four_point_tcp.py       # Four-point TCP calibration
+│       └── simultaneous_ax_yb.py   # Zhuang (1994) and Li et al. (2010) simultaneous AX=YB solvers
 ├── examples/
-│   ├── example_synthetic.py    # Quick start with synthetic data
-│   ├── example_real_data.py    # Real data demo
-│   └── reproduce_paper.py      # Full Monte Carlo paper reproduction
+│   ├── example_synthetic.py              # Quick start with synthetic data
+│   ├── example_real_data.py              # Real data demo
+│   ├── compare_simultaneous_baselines.py # Primary 4-method reproduction (Figures 3 & 4, Table 2)
+│   ├── compare_scaling.py                # Characteristic length L_char sensitivity study
+│   └── reproduce_paper.py                # Two-method Monte Carlo reproduction
 ├── tests/
 │   ├── test_core.py            # Tests for the main solver
 │   ├── test_utils.py           # Tests for utilities
-│   └── test_baselines.py       # Tests for baseline methods
+│   └── test_baselines.py       # Tests for decoupled and simultaneous baseline methods
 ├── data/
 │   ├── pose_all.json           # 27 real-world pose pairs
 │   └── tool_poses.json         # 4 tool calibration poses
@@ -178,13 +181,14 @@ SimultHETCalib/
 
 ```python
 simultaneous_calibration(
-    T_BF_list,          # List of end-effector poses (4x4 SE(3) matrices)
-    T_CO_list,          # List of object poses in camera frame (4x4)
-    T_BC_init=None,     # Initial guess for hand-eye (default: identity)
-    T_FT_init=None,     # Initial guess for tool (default: identity)
-    ftol=1e-15,         # Function tolerance
-    xtol=1e-15,         # Variable tolerance
-    gtol=1e-15,         # Gradient tolerance
+    T_BF_list,                  # List of end-effector poses (4x4 SE(3) matrices)
+    T_CO_list,                  # List of object poses in camera frame (4x4)
+    T_BC_init=None,             # Initial guess for hand-eye (default: identity)
+    T_FT_init=None,             # Initial guess for tool (default: identity)
+    ftol=1e-15,                 # Function tolerance
+    xtol=1e-15,                 # Variable tolerance
+    gtol=1e-15,                 # Gradient tolerance
+    characteristic_length=1.0,  # Characteristic length L_char in mm (default: 1.0)
 ) -> CalibrationResult
 ```
 
@@ -192,8 +196,11 @@ simultaneous_calibration(
 - `T_BC`: Calibrated hand-eye transformation (4x4)
 - `T_FT`: Calibrated tool transformation (4x4)
 - `residual`: Final optimization residual norm
-- `success`: Whether optimization converged
-- `message`: Status message
+- `success`: Whether both Stage 1 (`dogbox`) and Stage 2 (`trf`) converged
+- `message`: Status message with rank and condition number diagnostics
+- `rank`, `condition_number`: Numerical column rank and 2-norm condition number of `M`
+- `characteristic_length`: Characteristic length scale `L_char` (mm)
+- `init_time_ms`, `refine_time_ms`, `total_time_ms`: Stage-wise and total solver execution time (ms)
 
 ### Baseline Methods
 
@@ -201,10 +208,14 @@ simultaneous_calibration(
 from simulthetcalib.baselines import (
     daniilidis_hand_eye_calibration,  # AX=XB dual quaternion solver
     four_point_tcp_calibration,       # Four-point TCP calibration
+    zhuang_simultaneous_calibration,  # Zhuang et al. (1994) quaternion-SVD AX=YB solver
+    li_simultaneous_calibration,      # Li et al. (2010) Kronecker least-squares AX=YB solver
 )
 
 T_BC = daniilidis_hand_eye_calibration(T_BF_list, T_CO_list)
 T_FT = four_point_tcp_calibration(T_BF_tool_list)
+T_BC_z, T_FT_z = zhuang_simultaneous_calibration(T_BF_list, T_CO_list)
+T_BC_l, T_FT_l = li_simultaneous_calibration(T_BF_list, T_CO_list)
 ```
 
 ### Utility Functions
@@ -215,72 +226,56 @@ from simulthetcalib import (
     compute_rotation_error,    # Rotation error between two SE(3) matrices (degrees)
     compute_translation_error, # Translation error (Euclidean distance, mm)
     generate_synthetic_data,   # Generate synthetic calibration data with noise
+    rectify_cubic_symmetry,    # Solver-independent cubic rotational symmetry rectification
 )
 ```
 
-## Reproducing Figures 3 and 4
+## Reproducing Paper Figures 3, 4, and Table 2
 
-The reproduction uses Gaussian noise and a deterministic master seed of
-`20262026`. The full grid is noise `[0.01, 0.1, 0.5]` by pose count
-`[6, 8, 10, 12]`, with exactly 100 attempts per configuration and 1,000
-independently generated held-out pose pairs per attempt. Failed method attempts
-are recorded but never replaced. Results are not rejected by an error threshold,
-and plots use all finite successful values without IQR filtering.
+### Primary Four-Method Reproduction (`compare_simultaneous_baselines.py`)
 
-The proposed method is `simultaneous_calibration`. The decoupled baseline is
-Daniilidis hand-eye calibration plus four-point TCP calibration. Both methods
-are attempted independently, so one method's failure does not discard the
-other method's finite result.
+The revised manuscript compares four calibration frameworks:
+1. **Proposed**: Algebraic initialization + SVD projection + trust-region reflective (`trf`) $\mathrm{SE}(3)$ refinement
+2. **Li et al. (2010)**: Simultaneous $12N\times 24$ Kronecker linear least-squares $\mathbf{AX}=\mathbf{YB}$ + SVD projection
+3. **Zhuang et al. (1994)**: Simultaneous $4N\times 8$ quaternion-SVD + linear least-squares translation $\mathbf{AX}=\mathbf{YB}$
+4. **Decoupled Baseline**: Daniilidis dual-quaternion $\mathbf{AX}=\mathbf{XB}$ + four-point TCP calibration
 
-### Quick sanity check
+Run the complete four-method evaluation (real-world symmetry-corrected 27-pose training loop-closure, synthetic Monte Carlo across $\sigma \in \{0.01, 0.1, 0.5\}$ and $N \in \{6, 8, 10, 12\}$, stage-wise timing, and non-identity tool rotation benchmark):
+
+```bash
+uv run python examples/compare_simultaneous_baselines.py --trials 100 --validation-poses 1000
+```
+
+The default command writes results without modifying the manuscript. Add
+`--copy-to-paper` only when intentionally replacing the manuscript figures.
+`data/pose_all.json` contains the 27 symmetry-corrected observations used in the
+paper; real-data residuals measure in-sample consistency. The two-method script
+is retained because the scaling study and regression tests depend on it.
+
+Outputs are written under `results/simultaneous_comparison/`:
+- `comparison_summary.csv`: Table 2 statistics and success counts across all configurations
+- `trial_records.csv`: Every method attempt and its six finite metrics (`bc_rotation_deg`, `bc_translation_mm`, `ft_rotation_deg`, `ft_translation_mm`, `loop_rotation_deg`, `loop_translation_mm`)
+- `failures.csv`: Any failed method attempts (never replaced)
+- `timing_summary.csv`: Stage 1 (`dogbox` + SVD), Stage 2 (`trf`), and total runtimes across all 1,200 trials
+- `non_identity_tool_summary.csv`: Multi-orientation non-identity tool rotation results
+- `Figure3.pdf`, `Figure3.png` ($3\times 4$ grid including tool rotation error) and `Figure4.pdf`, `Figure4.png` ($3\times 2$ held-out loop-closure grid)
+
+### Characteristic Length $L_{\mathrm{char}}$ Sensitivity (`compare_scaling.py`)
+
+To evaluate intermediate characteristic length scales $L_{\mathrm{char}} \in \{0.1, 1, 10, 50, 100, 610\}\,\text{mm}$ on both real-world and synthetic datasets:
+
+```bash
+uv run python examples/compare_scaling.py --trials 20 --validation-poses 200
+```
+
+### Two-Method Reproduction (`reproduce_paper.py`)
+
+For the standalone two-method CLI with customizable noise distributions (`gaussian` or `uniform`) and `--plot-only` support:
 
 ```bash
 uv run python examples/reproduce_paper.py --quick
-```
-
-Quick mode uses two attempts, 20 held-out pairs, `sigma=0.5`, and six poses. It
-is intended only to verify the pipeline.
-
-### Full reproduction
-
-```bash
 uv run python examples/reproduce_paper.py --save-figures
 ```
-
-Outputs are written under `results/figure34/`:
-
-- `manifest.json`: configuration, method, policy, schema, and record counts
-- `trial_records.csv`: every method attempt and its finite aggregate metrics
-- `summary.csv`: descriptive statistics and success/failure counts
-- `failures.csv`: method-specific failed attempts
-- `metrics.npz`: all successful trial metrics and every held-out pair value
-- `Figure3.pdf`, `Figure3.png`, `Figure4.pdf`, `Figure4.png` when `--save-figures` is used
-
-Figure 3 is a 3x3 grid with noise by row and camera rotation, camera
-translation, and tool translation error by column. Figure 4 is a 3x2 grid of
-held-out relative loop-closure rotation and translation. Proposed results use
-the original blue and baseline results use the original orange. All finite
-outcomes are shown without metric-based rejection or IQR filtering.
-
-Regenerate the figures from saved trial data without rerunning Monte Carlo:
-
-```bash
-uv run python examples/reproduce_paper.py --plot-only \
-  --output-dir results/figure34 --paper-dir ../../ISR-R1
-```
-
-### Custom configuration
-
-```bash
-uv run python examples/reproduce_paper.py \
-  --trials 3 --validation-poses 50 --seed 20262026 \
-  --noise 0.1 0.5 --poses 8 10 --output-dir results/figure34-check
-```
-
-Use `--paper-dir PATH` to generate the figures and copy `Figure3.pdf` and
-`Figure4.pdf` into `PATH`. The complete CLI also supports
-`--noise-type uniform`; Gaussian is the default. Figure files retain the canonical full-grid
-layout, so a subset run leaves uncomputed grid locations empty.
 
 ## Running Tests
 

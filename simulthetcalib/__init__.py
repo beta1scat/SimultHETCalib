@@ -18,6 +18,7 @@ from simulthetcalib.utils import (
     compute_rotation_error,
     compute_translation_error,
     generate_synthetic_data,
+    rectify_cubic_symmetry,
 )
 
 __all__ = [
@@ -27,4 +28,5 @@ __all__ = [
     "compute_rotation_error",
     "compute_translation_error",
     "generate_synthetic_data",
+    "rectify_cubic_symmetry",
 ]

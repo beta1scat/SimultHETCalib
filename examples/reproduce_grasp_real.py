@@ -3,7 +3,7 @@
 Reproduce Real-World Grasping Accuracy Analysis and Figure 10 (Paper Section IV-C).
 
 This script performs the statistical analysis on real-world grasping experiment data:
-- Pixel distance to metric error conversion using gripper physical width (20.0 mm)
+- Software line-length ratio (cm/cm) to metric error using the reference length (20.0 mm)
 - Descriptive statistics: Mean, sample standard deviation (ddof=1), relative improvement
 - Inferential statistics: Welch's two-sample independent t-test, degrees of freedom,
   95% confidence interval of mean difference, Cohen's d, and Hedges' g effect sizes
@@ -48,7 +48,7 @@ def compute_real_world_errors(
     gripper_widths: List[float],
     gripper_width_mm: float = GRIPPER_WIDTH_MM,
 ) -> List[float]:
-    """Convert image pixel deviations to physical errors in millimeters."""
+    """Convert software-document lengths (both in cm) to scene deviations in mm."""
     return [(e / w) * gripper_width_mm for e, w in zip(pixel_errors, gripper_widths)]
 
 
@@ -114,7 +114,7 @@ def format_latex_table(
   \label{tab:grasp_real_accuracy}
   \begin{tabular}{@{}rccccc@{}}
     \toprule
-    Method & $d_{pixel}$ & $w_{pixel}$ & $\delta_{real}$ (mm) & $\bar{\delta}$ (mm) & $\sigma$ (mm) \\
+    Method & $d_{\mathrm{img}}$ & $w_{\mathrm{img}}$ & $\delta_{real}$ (mm) & $\bar{\delta}$ (mm) & $\sigma$ (mm) \\
     \midrule
 """
     for i in range(len(baseline_real)):
@@ -141,9 +141,9 @@ def format_latex_table(
         r"  \end{tabular}" + "\n"
         r"\end{table}" + "\n"
         r"\vspace{2mm}" + "\n"
-        r"{\small $d_{pixel}$: Euclidean distance from TCP to object center in image (pixel)} \\" + "\n"
-        r"{\small $w_{pixel}$: Gripper width in image (pixel)} \\" + "\n"
-        r"{\small $\delta_{real} = \frac{d_{pixel}}{w_{pixel}} \times 20\,\mathrm{mm}$}"
+        r"{\small $d_{\mathrm{img}}$: Euclidean distance from TCP to object center measured in software (cm)} \\" + "\n"
+        r"{\small $w_{\mathrm{img}}$: Reference-edge length measured in software (cm)} \\" + "\n"
+        r"{\small $\delta_{real} = \frac{d_{\mathrm{img}}}{w_{\mathrm{img}}} \times 20\,\mathrm{mm}$}"
     )
     return latex_table
 
@@ -178,7 +178,7 @@ def main():
     print("=" * 70)
     print("SimultHETCalib: Real-World Grasping Accuracy Analysis (Figure 10)")
     print("=" * 70)
-    print(f"Gripper physical width: {GRIPPER_WIDTH_MM} mm")
+    print(f"Reference physical length: {GRIPPER_WIDTH_MM} mm")
     print(f"Number of trials: {len(baseline_real)} (Baseline) vs {len(our_real)} (Proposed Method)")
 
     print("\n--- Baseline Method (Decoupled) ---")

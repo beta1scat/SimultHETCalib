@@ -11,6 +11,8 @@ from simulthetcalib.baselines import (
     four_point_tcp_calibration,
     knowles_hand_eye_calibration,
     knowles_hand_eye_calibration_with_outlier_rejection,
+    zhuang_simultaneous_calibration,
+    li_simultaneous_calibration,
 )
 from simulthetcalib.baselines.daniilidis_hand_eye import (
     _rotation_matrix_to_quaternion,
@@ -270,3 +272,106 @@ class TestKnowlesHandEye:
         assert 3 in removed_indices
         assert 7 in removed_indices
         assert compute_translation_error(T_BC_gt, cleaned_T_BC) < 3.0
+
+
+class TestSimultaneousAXYBBaselines:
+    """Tests for Zhuang et al. (1994) and Li et al. (2010) simultaneous AX=YB solvers."""
+
+    def test_zhuang_noiseless_recovery(self):
+        """Zhuang (1994) should recover exact ground truth under zero noise."""
+        T_FT_gt = euler_to_SE3(0, 0, 0, 10, 10, 10)
+        T_BC_gt = euler_to_SE3(180, 0, 0, 500, 500, 500)
+
+        data = generate_synthetic_data(
+            T_FT_gt,
+            T_BC_gt,
+            num_poses=8,
+            noise_rot=0.0,
+            noise_trans=0.0,
+            seed=42,
+        )
+
+        T_BC, T_FT = zhuang_simultaneous_calibration(data.T_BF_list, data.T_CO_list)
+        assert compute_rotation_error(T_BC_gt, T_BC) < 1e-4
+        assert compute_translation_error(T_BC_gt, T_BC) < 1e-3
+        assert compute_rotation_error(T_FT_gt, T_FT) < 1e-4
+        assert compute_translation_error(T_FT_gt, T_FT) < 1e-3
+
+    def test_li_noiseless_recovery(self):
+        """Li et al. (2010) should recover exact ground truth under zero noise."""
+        T_FT_gt = euler_to_SE3(0, 0, 0, 10, 10, 10)
+        T_BC_gt = euler_to_SE3(180, 0, 0, 500, 500, 500)
+
+        data = generate_synthetic_data(
+            T_FT_gt,
+            T_BC_gt,
+            num_poses=8,
+            noise_rot=0.0,
+            noise_trans=0.0,
+            seed=42,
+        )
+
+        T_BC, T_FT = li_simultaneous_calibration(data.T_BF_list, data.T_CO_list)
+        assert compute_rotation_error(T_BC_gt, T_BC) < 1e-4
+        assert compute_translation_error(T_BC_gt, T_BC) < 1e-3
+        assert compute_rotation_error(T_FT_gt, T_FT) < 1e-4
+        assert compute_translation_error(T_FT_gt, T_FT) < 1e-3
+
+    def test_non_identity_tool_rotation_and_multiple_seeds(self):
+        """Both simultaneous baselines and the proposed solver should recover non-identity tool rotations across seeds and ground truths."""
+        from simulthetcalib import simultaneous_calibration
+
+        gt_configs = [
+            (euler_to_SE3(15.0, -20.0, 30.0, 12.0, -8.0, 25.0), euler_to_SE3(175.0, -5.0, 10.0, 480.0, 520.0, 490.0), 101),
+            (euler_to_SE3(-25.0, 35.0, -15.0, -15.0, 20.0, 30.0), euler_to_SE3(165.0, 12.0, -20.0, 550.0, 430.0, 510.0), 202),
+            (euler_to_SE3(45.0, 10.0, -40.0, 5.0, 15.0, -12.0), euler_to_SE3(-170.0, -8.0, 15.0, 460.0, 510.0, 470.0), 303),
+        ]
+        for T_FT_gt, T_BC_gt, seed in gt_configs:
+            data = generate_synthetic_data(
+                T_FT_gt,
+                T_BC_gt,
+                num_poses=10,
+                noise_rot=0.0,
+                noise_trans=0.0,
+                seed=seed,
+            )
+
+            res_prop = simultaneous_calibration(data.T_BF_list, data.T_CO_list)
+            assert res_prop.success
+            assert compute_rotation_error(T_BC_gt, res_prop.T_BC) < 1e-4
+            assert compute_translation_error(T_BC_gt, res_prop.T_BC) < 1e-3
+            assert compute_rotation_error(T_FT_gt, res_prop.T_FT) < 1e-4
+            assert compute_translation_error(T_FT_gt, res_prop.T_FT) < 1e-3
+
+            T_BC_z, T_FT_z = zhuang_simultaneous_calibration(data.T_BF_list, data.T_CO_list)
+            assert compute_rotation_error(T_BC_gt, T_BC_z) < 1e-4
+            assert compute_translation_error(T_BC_gt, T_BC_z) < 1e-3
+            assert compute_rotation_error(T_FT_gt, T_FT_z) < 1e-4
+            assert compute_translation_error(T_FT_gt, T_FT_z) < 1e-3
+
+            T_BC_l, T_FT_l = li_simultaneous_calibration(data.T_BF_list, data.T_CO_list)
+            assert compute_rotation_error(T_BC_gt, T_BC_l) < 1e-4
+            assert compute_translation_error(T_BC_gt, T_BC_l) < 1e-3
+            assert compute_rotation_error(T_FT_gt, T_FT_l) < 1e-4
+            assert compute_translation_error(T_FT_gt, T_FT_l) < 1e-3
+
+    def test_cubic_symmetry_rectification(self):
+        """rectify_cubic_symmetry should detect and correct a 180-deg cubic symmetry flip."""
+        from simulthetcalib import rectify_cubic_symmetry
+
+        T_FT_gt = euler_to_SE3(15.0, -20.0, 30.0, 10.0, 10.0, 10.0)
+        T_BC_gt = euler_to_SE3(180.0, 0.0, 0.0, 500.0, 500.0, 500.0)
+        data = generate_synthetic_data(
+            T_FT_gt, T_BC_gt, num_poses=10, noise_rot=0.0, noise_trans=0.0, seed=77
+        )
+        # Inject a 180-deg rotation about Y (diag(-1, 1, -1)) on pose 4
+        T_CO_corrupted = [T.copy() for T in data.T_CO_list]
+        S_y_pi = np.diag([-1.0, 1.0, -1.0])
+        T_CO_corrupted[4][:3, :3] = T_CO_corrupted[4][:3, :3] @ S_y_pi
+
+        rectified, mod_indices, scores = rectify_cubic_symmetry(data.T_BF_list, T_CO_corrupted)
+        assert mod_indices == [4]
+        assert max(scores) < 1e-6
+        assert compute_rotation_error(data.T_CO_list[4], rectified[4]) < 1e-6
+
+

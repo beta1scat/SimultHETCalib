@@ -198,6 +198,29 @@ class TestSimultaneousCalibration:
         # On average, more poses should give lower error
         assert np.mean(errors_many) <= np.mean(errors_few) * 2.0
 
+    def test_characteristic_length_validation(self):
+        """Should validate characteristic_length > 0 and run cleanly with custom scale."""
+        T_FT_gt = euler_to_SE3(0, 0, 0, 10, 10, 10)
+        T_BC_gt = euler_to_SE3(180, 0, 0, 500, 500, 500)
+        data = generate_synthetic_data(
+            T_FT_gt, T_BC_gt, num_poses=8, noise_rot=0.01, noise_trans=0.01, seed=42
+        )
+
+        with pytest.raises(ValueError, match="characteristic_length"):
+            simultaneous_calibration(
+                data.T_BF_list, data.T_CO_list, characteristic_length=0.0
+            )
+
+        res_default = simultaneous_calibration(
+            data.T_BF_list, data.T_CO_list, characteristic_length=1.0
+        )
+        res_scaled = simultaneous_calibration(
+            data.T_BF_list, data.T_CO_list, characteristic_length=610.0
+        )
+        assert res_default.success
+        assert res_scaled.success
+
+
 
 class TestCalibrationResult:
     """Tests for the CalibrationResult dataclass."""

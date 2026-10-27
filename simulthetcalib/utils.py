@@ -399,3 +399,117 @@ def get_pairwise_combinations(arr: list):
     for i in range(len(arr)):
         for j in range(i + 1, len(arr)):
             yield arr[i], arr[j]
+
+
+def get_cubic_symmetry_group() -> List[np.ndarray]:
+    """Return the 24 proper rotation matrices of the cubic symmetry group in SO(3).
+
+    The identity matrix is guaranteed to be the first element (index 0).
+    """
+    import itertools
+
+    rotations: List[np.ndarray] = [np.eye(3, dtype=np.float64)]
+    for perm in itertools.permutations(range(3)):
+        for signs in itertools.product([-1.0, 1.0], repeat=3):
+            mat = np.zeros((3, 3), dtype=np.float64)
+            for row_idx, col_idx in enumerate(perm):
+                mat[row_idx, col_idx] = signs[row_idx]
+            if round(float(la.det(mat))) == 1 and not np.allclose(mat, np.eye(3)):
+                rotations.append(mat)
+    return rotations
+
+
+def rectify_cubic_symmetry(
+    T_BF_list: List[np.ndarray],
+    T_CO_list: List[np.ndarray],
+) -> Tuple[List[np.ndarray], List[int], List[float]]:
+    """Resolve discrete cubic rotational symmetry flips in object pose observations.
+
+    For a symmetric cubic calibration object, 3D surface matching can return
+    ``R_CO_obs[i] = R_CO_true[i] @ S_i`` where ``S_i`` belongs to the 24-element
+    proper cubic rotation group ``G_cube subset SO(3)``. Because the kinematic
+    loop ``R_BF[i] @ R_FT = R_BC @ R_CO[i]`` implies that the relative rotations
+    ``R_BF[j]^T @ R_BF[i]`` and ``R_CO[j]^T @ R_CO[i]`` are related by a
+    similarity transform, they share identical geodesic rotation angles
+    independently of the unknown calibration matrices ``(R_BC, R_FT)``.
+
+    For each pose ``i``, this function selects the unique ``S in G_cube`` that
+    minimizes the mean pairwise relative rotation angle discrepancy:
+        ``mean_{j != i} |theta(R_BF[j]^T @ R_BF[i]) - theta(R_CO[j]^T @ R_CO[i] @ S)|``.
+
+    Args:
+        T_BF_list: List of N robot flange poses in base frame (4x4).
+        T_CO_list: List of N observed object poses in camera frame (4x4).
+
+    Returns:
+        Tuple of:
+          - T_CO_rectified: List of N symmetry-rectified 4x4 object poses.
+          - modified_indices: 0-based indices where a non-identity symmetry
+            element ``S_i != I_3`` was selected.
+          - min_mean_discrepancy_deg: Per-pose mean pairwise angle discrepancy
+            (in degrees) after rectification.
+    """
+    n_poses = len(T_BF_list)
+    if n_poses != len(T_CO_list) or n_poses < 3:
+        raise ValueError("At least 3 pose pairs of matching length are required.")
+
+    cubic_group = get_cubic_symmetry_group()
+
+    # Precompute pairwise relative flange rotation angles theta(R_BF[j]^T @ R_BF[i])
+    rel_angle_bf = np.zeros((n_poses, n_poses), dtype=np.float64)
+    for i in range(n_poses):
+        R_BF_i = T_BF_list[i][:3, :3]
+        for j in range(i + 1, n_poses):
+            R_BF_j = T_BF_list[j][:3, :3]
+            ang = compute_rotation_error(
+                np.block([[R_BF_j, np.zeros((3, 1))], [np.zeros((1, 3)), 1.0]]),
+                np.block([[R_BF_i, np.zeros((3, 1))], [np.zeros((1, 3)), 1.0]]),
+            )
+            rel_angle_bf[i, j] = ang
+            rel_angle_bf[j, i] = ang
+
+    T_CO_rectified: List[np.ndarray] = []
+    modified_indices: List[int] = []
+    min_mean_discrepancy_deg: List[float] = []
+
+    for i in range(n_poses):
+        R_CO_i = T_CO_list[i][:3, :3]
+        best_idx = 0
+        best_score = float("inf")
+        for s_idx, S_mat in enumerate(cubic_group):
+            R_cand = R_CO_i @ S_mat
+            diffs = []
+            for j in range(n_poses):
+                if j == i:
+                    continue
+                R_CO_j = T_CO_list[j][:3, :3]
+                R_rel = R_CO_j.T @ R_cand
+                cos_val = np.clip((np.trace(R_rel) - 1.0) / 2.0, -1.0, 1.0)
+                ang_co = float(np.degrees(np.arccos(cos_val)))
+                diffs.append(abs(rel_angle_bf[i, j] - ang_co))
+            score = float(np.mean(diffs))
+            if score < best_score - 1e-9:
+                best_score = score
+                best_idx = s_idx
+
+        T_new = np.array(T_CO_list[i], dtype=np.float64, copy=True)
+        T_new[:3, :3] = R_CO_i @ cubic_group[best_idx]
+        T_CO_rectified.append(T_new)
+        if best_idx != 0:
+            modified_indices.append(i)
+
+    for i in range(n_poses):
+        R_CO_i = T_CO_rectified[i][:3, :3]
+        diffs = []
+        for j in range(n_poses):
+            if j == i:
+                continue
+            R_CO_j = T_CO_rectified[j][:3, :3]
+            R_rel = R_CO_j.T @ R_CO_i
+            cos_val = np.clip((np.trace(R_rel) - 1.0) / 2.0, -1.0, 1.0)
+            ang_co = float(np.degrees(np.arccos(cos_val)))
+            diffs.append(abs(rel_angle_bf[i, j] - ang_co))
+        min_mean_discrepancy_deg.append(float(np.mean(diffs)))
+
+    return T_CO_rectified, modified_indices, min_mean_discrepancy_deg
+

@@ -15,6 +15,10 @@ from simulthetcalib.baselines.knowles_hand_eye import (
     knowles_hand_eye_calibration,
     knowles_hand_eye_calibration_with_outlier_rejection,
 )
+from simulthetcalib.baselines.simultaneous_ax_yb import (
+    li_simultaneous_calibration,
+    zhuang_simultaneous_calibration,
+)
 
 __all__ = [
     "daniilidis_hand_eye_calibration",
@@ -22,4 +26,6 @@ __all__ = [
     "knowles_hand_eye_calibration",
     "knowles_hand_eye_calibration_with_outlier_rejection",
     "evaluate_hand_eye_consistency",
+    "zhuang_simultaneous_calibration",
+    "li_simultaneous_calibration",
 ]

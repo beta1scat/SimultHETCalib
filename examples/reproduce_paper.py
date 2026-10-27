@@ -72,8 +72,12 @@ def _failure(noise, poses, attempt, method, stage, error):
     }
 
 
-def _fit_proposed(data):
-    result = simultaneous_calibration(data.T_BF_list, data.T_CO_list)
+def _fit_proposed(data, characteristic_length: float = 1.0):
+    result = simultaneous_calibration(
+        data.T_BF_list,
+        data.T_CO_list,
+        characteristic_length=characteristic_length,
+    )
     if not result.success:
         raise RuntimeError(result.message)
     if not _finite_transform(result.T_BC, result.T_FT):
@@ -124,6 +128,7 @@ def run_monte_carlo(
     validation_poses=DEFAULT_VALIDATION_POSES,
     master_seed=DEFAULT_SEED,
     noise_type="gaussian",
+    characteristic_length=1.0,
 ):
     """Run exactly ``num_trials`` attempts for every configuration.
 
@@ -166,7 +171,10 @@ def run_monte_carlo(
                 for method in METHODS:
                     try:
                         if method == "proposed":
-                            T_BC, T_FT = _fit_proposed(data)
+                            if characteristic_length == 1.0:
+                                T_BC, T_FT = _fit_proposed(data)
+                            else:
+                                T_BC, T_FT = _fit_proposed(data, characteristic_length=characteristic_length)
                         else:
                             T_BC, T_FT = _fit_baseline(
                                 data,
@@ -429,6 +437,12 @@ def _parser():
     parser.add_argument("--noise", type=float, nargs="+", default=DEFAULT_NOISE, help="Noise levels (default: 0.01 0.1 0.5)")
     parser.add_argument("--poses", type=int, nargs="+", default=DEFAULT_POSES, help="Calibration pose counts (default: 6 8 10 12)")
     parser.add_argument("--noise-type", choices=("gaussian", "uniform"), default="gaussian", help="Noise distribution (default: gaussian)")
+    parser.add_argument(
+        "--characteristic-length",
+        type=float,
+        default=1.0,
+        help="Characteristic length L_char in mm for translation residual scaling (default: 1.0)",
+    )
     parser.add_argument("--quick", action="store_true", help="Use 2 attempts, 20 held-out pairs, sigma=0.5, and 6 poses")
     parser.add_argument("--save-figures", action="store_true", help="Save Figure3 and Figure4 as PDF and PNG")
     parser.add_argument("--output-dir", type=Path, default=Path("results/figure34"), help="Output directory (default: results/figure34)")
@@ -451,6 +465,7 @@ def main():
         "validation_poses": args.validation_poses,
         "master_seed": args.seed,
         "noise_type": args.noise_type,
+        "characteristic_length_mm": args.characteristic_length,
     }
     print("Figure 3/4 reproduction")
     print(json.dumps(config, indent=2))
@@ -468,6 +483,7 @@ def main():
         args.validation_poses,
         args.seed,
         args.noise_type,
+        characteristic_length=args.characteristic_length,
     )
     save_outputs(bundle, args.output_dir, config)
     print_results_table(bundle, args.noise, args.poses)
